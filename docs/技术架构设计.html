@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TeamChat｜Python 后端技术架构设计稿（v2 评审闭环版）</title>
+  <style>
+    :root {
+      --bg: #f6f8fc;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafd;
+      --line: #e5eaf2;
+      --line-strong: #cdd6e6;
+      --ink: #15213a;
+      --ink-2: #3d4d68;
+      --muted: #6b7890;
+
+      --blue: #3265f4;
+      --blue-soft: #eef3ff;
+      --blue-line: #c7d7ff;
+
+      --emerald: #0c8966;
+      --emerald-soft: #e9faf3;
+      --emerald-line: #a7e4cd;
+
+      --amber: #b46006;
+      --amber-soft: #fff4e5;
+      --amber-line: #f9d198;
+
+      --purple: #6e4fd6;
+      --purple-soft: #f2eeff;
+      --purple-line: #d4c8fb;
+
+      --rose: #cc364f;
+      --rose-soft: #fff0f3;
+      --rose-line: #f7c2cc;
+
+      --shadow-sm: 0 2px 5px rgba(25, 62, 118, 0.04), 0 1px 2px rgba(25, 62, 118, 0.03);
+      --radius: 14px;
+      --toc-w: 244px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    code, pre, .mono { font-family: var(--mono); }
+    button { font: inherit; color: inherit; cursor: pointer; }
+
+    .shell {
+      display: grid;
+      grid-template-columns: var(--toc-w) minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sticky Left TOC */
+    .toc {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-right: 1px solid var(--line);
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 6px 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+    .brand-sub { font-size: 11px; color: var(--emerald); font-weight: 600; margin-top: 2px; }
+    .toc-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      text-transform: uppercase;
+      padding: 0 10px;
+      margin-bottom: 5px;
+    }
+    .toc-list { display: flex; flex-direction: column; gap: 2px; }
+    .toc-link {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 9px;
+      text-decoration: none;
+      color: var(--ink-2);
+      font-size: 13px;
+      font-weight: 500;
+      transition: all 0.14s ease;
+    }
+    .toc-link:hover { background: var(--surface-subtle); color: var(--blue); }
+    .toc-link.active { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+    .toc-num { font-family: var(--mono); font-size: 11px; color: var(--muted); width: 18px; flex-shrink: 0; }
+    .toc-link.active .toc-num { color: var(--blue); }
+    .toc-foot {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .btn-outline {
+      width: 100%;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      border-radius: 9px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      text-align: center;
+      text-decoration: none;
+      transition: all 0.14s ease;
+    }
+    .btn-outline:hover { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+
+    /* Main Content */
+    .content {
+      max-width: 1140px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 28px 32px 72px;
+      min-width: 0;
+    }
+
+    /* Hero */
+    .hero {
+      background:
+        radial-gradient(ellipse 35% 95% at 88% 35%, #d6e4ff99, transparent),
+        linear-gradient(115deg, #eef4ff 0%, #f5f2ff 56%, #e9faf3 100%);
+      border: 1px solid #d4e3fc;
+      border-radius: 20px;
+      padding: 28px 32px;
+      margin-bottom: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .hero-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255,255,255,0.9);
+      border: 1px solid var(--blue-line);
+      color: var(--blue);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 11px;
+      border-radius: 999px;
+    }
+    .hero-eyebrow.green {
+      border-color: var(--emerald-line);
+      color: var(--emerald);
+    }
+    .hero h1 { margin: 0; font-size: 29px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
+    .hero p { margin: 10px 0 20px; color: var(--ink-2); font-size: 14px; max-width: 820px; }
+    .hero-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .kpi {
+      background: rgba(255,255,255,0.92);
+      border: 1px solid rgba(199,215,255,0.8);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .kpi-k { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+    .kpi-v { font-size: 15.5px; font-weight: 700; margin-top: 3px; color: var(--ink); }
+    .kpi-s { font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+
+    /* Sections */
+    .sec { margin-top: 36px; scroll-margin-top: 22px; }
+    .sec-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .sec-badge {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--blue);
+      background: var(--blue-soft);
+      border: 1px solid var(--blue-line);
+      padding: 2px 8px;
+      border-radius: 7px;
+    }
+    .sec-head h2 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.015em; }
+    .sec-desc { margin: -4px 0 14px; color: var(--muted); font-size: 13.5px; }
+
+    /* Cards & Diagrams */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+    .card-pad { padding: 18px 20px; }
+    .diagram-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      padding: 16px 18px 14px;
+      overflow-x: auto;
+      margin-bottom: 14px;
+    }
+    .diagram-cap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .diagram-cap b { color: var(--ink); font-size: 13px; }
+    .diagram-card svg { display: block; width: 100%; min-width: 780px; height: auto; }
+
+    /* Pills */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .pill.blue { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-line); }
+    .pill.green { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-line); }
+    .pill.amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-line); }
+    .pill.purple { background: var(--purple-soft); color: var(--purple); border-color: var(--purple-line); }
+    .pill.rose { background: var(--rose-soft); color: var(--rose); border-color: var(--rose-line); }
+    .pill.slate { background: #f1f5f9; color: var(--ink-2); border-color: var(--line); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+    th {
+      text-align: left;
+      padding: 9px 12px;
+      font-size: 11.8px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+      color: var(--ink-2);
+    }
+    tr:last-child td { border-bottom: none; }
+    td strong { color: var(--ink); }
+    .center { text-align: center; }
+
+    /* Interactive Tree */
+    .tree-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: stretch; }
+    .tree-pane {
+      background: #0f172a;
+      color: #dbe4f3;
+      border-radius: var(--radius);
+      padding: 14px 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-x: auto;
+    }
+    .tree-btn {
+      width: 100%;
+      text-align: left;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-family: var(--mono);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .tree-btn:hover { background: rgba(255,255,255,0.07); color: #fff; }
+    .tree-btn.active { background: rgba(50,101,244,0.34); border-color: rgba(125,160,255,0.58); color: #fff; }
+    .tree-tag { font-size: 10px; color: #93c5fd; }
+    .tree-static { padding: 3px 8px; color: #64748b; user-select: none; }
+    .mod-detail {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .mod-detail h3 { margin: 0; font-size: 16.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .mod-detail ul { margin: 0; padding-left: 18px; color: var(--ink-2); }
+    .mod-detail li { margin: 4px 0; font-size: 13px; }
+    .mod-meta {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px dashed var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Tabs */
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface-subtle);
+    }
+    .tab-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+    }
+    .tab-btn:hover { background: #edf1f8; color: var(--ink); }
+    .tab-btn.active { background: var(--surface); border-color: var(--blue-line); color: var(--blue); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+    /* Grids & Cards */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+    .mini-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .mini-card h4 { margin: 0 0 6px; font-size: 13.8px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .mini-card p { margin: 0; font-size: 12.6px; color: var(--ink-2); }
+    .mini-card ul { margin: 7px 0 0; padding-left: 17px; font-size: 12.6px; color: var(--ink-2); }
+    .mini-card li { margin: 3px 0; }
+    .mini-card.accent-blue { border-top: 3px solid var(--blue); }
+    .mini-card.accent-green { border-top: 3px solid var(--emerald); }
+    .mini-card.accent-amber { border-top: 3px solid var(--amber); }
+    .mini-card.accent-purple { border-top: 3px solid var(--purple); }
+    .mini-card.accent-rose { border-top: 3px solid var(--rose); }
+
+    /* HTTP Badges */
+    .method {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
+      display: inline-block;
+      min-width: 50px;
+      text-align: center;
+    }
+    .m-get { background: #e9faf3; color: #0b7a5b; }
+    .m-post { background: #eef3ff; color: #2555dc; }
+    .m-patch { background: #fff4e5; color: #a85605; }
+    .path { font-family: var(--mono); font-size: 12px; color: var(--ink); font-weight: 600; }
+
+    /* Callouts */
+    .callout {
+      border-radius: 11px;
+      padding: 12px 15px;
+      font-size: 12.6px;
+      border: 1px solid var(--blue-line);
+      background: var(--blue-soft);
+      color: #203b80;
+      margin-top: 12px;
+    }
+    .callout.warn { border-color: var(--amber-line); background: var(--amber-soft); color: #7c4004; }
+    .callout.green { border-color: var(--emerald-line); background: var(--emerald-soft); color: #075943; }
+
+    .sql-box {
+      background: #0f172a;
+      color: #cbd5e1;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-family: var(--mono);
+      font-size: 11.8px;
+      margin-top: 12px;
+      overflow-x: auto;
+      white-space: pre;
+      line-height: 1.55;
+    }
+
+    .footer {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .decision-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    @media (max-width: 1060px) {
+      .shell { grid-template-columns: 1fr; }
+      .toc { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--line); padding: 14px 16px; }
+      .toc-list { flex-direction: row; flex-wrap: wrap; }
+      .toc-foot { display: none; }
+      .content { padding: 20px 16px 48px; }
+      .hero-kpis, .grid-3, .tree-grid, .grid-2, .decision-strip { grid-template-columns: 1fr; }
+    }
+    @media print {
+      .shell { grid-template-columns: 1fr; }
+      .toc { display: none; }
+      .content { max-width: 100%; padding: 0; }
+      .card, .diagram-card, .mini-card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="toc" aria-label="目录导航">
+      <div class="brand">
+        <svg width="34" height="34" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="brandGrad" x1=".1" y1="0" x2=".9" y2="1">
+              <stop stop-color="#52adff"/>
+              <stop offset=".58" stop-color="#2464ff"/>
+              <stop offset="1" stop-color="#4839e5"/>
+            </linearGradient>
+          </defs>
+          <path fill="#83caff" d="M13 11h18c5 0 8 3 8 8v8c0 3-1 5-3 6v5l-8-4H15c-4 0-7-3-7-7V16z"/>
+          <path fill="url(#brandGrad)" d="M1 12C1 5 6 2 12 2h11c7 0 11 4 11 10v7c0 6-4 10-10 10h-9L4 35v-9c-2-2-3-4-3-8z"/>
+          <path stroke="white" stroke-width="3.8" d="M9.7 11.8h15.5M17.5 12.6v9" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <div class="brand-title">TeamChat</div>
+          <div class="brand-sub">v2 评审闭环版</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="toc-label">架构目录</div>
+        <nav class="toc-list">
+          <a class="toc-link active" href="#overview"><span class="toc-num">00</span>总览与拍板口径</a>
+          <a class="toc-link" href="#architecture"><span class="toc-num">01</span>总体架构与技术栈</a>
+          <a class="toc-link" href="#structure"><span class="toc-num">02</span>后端目录与模块</a>
+          <a class="toc-link" href="#database"><span class="toc-num">03</span>数据库与约束</a>
+          <a class="toc-link" href="#state-rbac"><span class="toc-num">04</span>流转、授权与并发</a>
+          <a class="toc-link" href="#ai-sandbox"><span class="toc-num">05</span>AI、Wiki 与沙箱</a>
+          <a class="toc-link" href="#api"><span class="toc-num">06</span>核心 API 清单</a>
+          <a class="toc-link" href="#roadmap"><span class="toc-num">07</span>联调路线与闭环</a>
+        </nav>
+      </div>
+
+      <div class="toc-foot">
+        <div>基线：<code>1d80f18ce</code> · 2026-12-20</div>
+        <div>评审闭环：10 / 10 项已落实</div>
+        <a class="btn-outline" href="../dist/index.html">打开交互原型 ↗</a>
+        <a class="btn-outline" href="技术架构评审.md">查看评审原稿</a>
+        <a class="btn-outline" href="需求与用户旅程.md">查看需求文档</a>
+        <button class="btn-outline" type="button" onclick="window.print()">打印 / 导出 PDF</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- Hero -->
+      <section class="hero" id="overview">
+        <div class="hero-badges">
+          <span class="hero-eyebrow">⚡ Python 3.12 · FastAPI · PG 16 + pgvector · ARQ</span>
+          <span class="hero-eyebrow green">✓ v2 评审闭环版 · 10/10 检视意见已吸收</span>
+        </div>
+        <h1>TeamChat 后端技术架构设计稿</h1>
+        <p>
+          基于 <strong>三视角原型</strong>（用户 / 开发 / 管理员）、<strong>Wiki 链接文档</strong> 与
+          <a href="技术架构评审.md" style="color:var(--blue);font-weight:600;text-decoration:none;">技术架构评审.md</a>
+          全部 10 条检视意见修订。采用 <strong>模块化单体 + 事务发件箱（Outbox）+ ARQ 异步 Worker + Unix Domain Socket 只读代码沙箱</strong>，
+          确保并发分派均衡、超时升级不丢通知、交接请求可独立识别、积分由数据库约束防刷且来源权限严格隔离。
+        </p>
+        <div class="hero-kpis">
+          <div class="kpi">
+            <div class="kpi-k">架构风格</div>
+            <div class="kpi-v">模块化单体 + Outbox</div>
+            <div class="kpi-s">事务提交与通知发送可靠解耦</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-k">数据一致性</div>
+            <div class="kpi-v">PG 16 + 部分唯一索引</div>
+            <div class="kpi-s">PGlite 实测防刷分与 Wiki 去重</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-k">并发与交接</div>
+            <div class="kpi-v">有序行锁 + transfer_id</div>
+            <div class="kpi-s">全写操作校验 expected_version</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-k">AI 与沙箱</div>
+            <div class="kpi-v">ACL 前置 + UDS 禁网</div>
+            <div class="kpi-s">同机 --network none + :ro 挂载</div>
+          </div>
+        </div>
+
+        <div class="decision-strip">
+          <div class="callout green" style="margin-top:0;">
+            <strong>已拍板口径 ① · 原始截图可见范围：</strong><strong>允许查看</strong>。提问者、处理人、协查人、当班值班人、模块主备、待确认交接目标人及管理员可查看原图；界面标注保密提示，<strong>严禁进入草稿、公开问答或 AI 索引</strong>。
+          </div>
+          <div class="callout" style="margin-top:0;">
+            <strong>已拍板口径 ② · 在途工单配置变更：</strong><strong>不追溯</strong>。管理员调整升级阈值或换班后，已分派在途工单保留原 <code>due_at</code> 与值班记录；仅账号停用时触发显式改派并记录轨迹。
+          </div>
+          <div class="callout warn" style="margin-top:0;">
+            <strong>已拍板口径 ③ · AI 模型宕机降级：</strong>熔断 0 秒快速降级，未指定模块提问直入 <strong>「待管理员手工分派」</strong> 队列（同步提醒值班）；支持后台一键切 <code>force_manual</code>，管理员可单条/批量指定目标模块。
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 01: Architecture -->
+      <section class="sec" id="architecture">
+        <div class="sec-head">
+          <span class="sec-badge">01</span>
+          <h2>总体系统架构与技术选型</h2>
+        </div>
+        <p class="sec-desc">API 与 ARQ Worker 通过 PostgreSQL <code>outbox_events</code> 事务发件箱衔接，避免“库已提交但入队失败”；同机沙箱保持 <code>--network none</code> 并通过 Unix Domain Socket 通信。</p>
+
+        <div class="diagram-card">
+          <div class="diagram-cap">
+            <b>图 1：TeamChat 总体分层系统架构（v2）</b>
+            <span>事务发件箱保障通知必达 · 沙箱同机 UDS 隔离通信</span>
+          </div>
+          <svg viewBox="0 0 960 472" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="TeamChat v2 总体架构图">
+            <defs>
+              <marker id="arrBlue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#3265f4"/></marker>
+              <marker id="arrSlate" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#64748b"/></marker>
+              <marker id="arrGreen" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#0c8966"/></marker>
+              <marker id="arrAmber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#b46006"/></marker>
+            </defs>
+
+            <!-- Client Layer -->
+            <rect x="20" y="14" width="920" height="72" rx="12" fill="#eef4ff" stroke="#c7d7ff"/>
+            <text x="38" y="38" fill="#1d48cc" font-size="12" font-weight="700">前端接入层（React + Vite）</text>
+            <rect x="226" y="25" width="210" height="48" rx="9" fill="#fff" stroke="#b3cbff"/>
+            <text x="331" y="47" text-anchor="middle" fill="#15213a" font-size="13" font-weight="700">👤 用户视角</text>
+            <text x="331" y="64" text-anchor="middle" fill="#6b7890" font-size="10.8">架构图 · 截图提问 · 历史问答</text>
+            <rect x="454" y="25" width="218" height="48" rx="9" fill="#fff" stroke="#b3cbff"/>
+            <text x="563" y="47" text-anchor="middle" fill="#15213a" font-size="13" font-weight="700">🛠 开发视角</text>
+            <text x="563" y="64" text-anchor="middle" fill="#6b7890" font-size="10.8">工作台 · Wiki 文档 · 积分榜</text>
+            <rect x="690" y="25" width="232" height="48" rx="9" fill="#fff4e5" stroke="#f9d198"/>
+            <text x="806" y="47" text-anchor="middle" fill="#8f4a03" font-size="13" font-weight="700">🛡 管理员视角</text>
+            <text x="806" y="64" text-anchor="middle" fill="#9a5b13" font-size="10.8">新增责任田 · 主备与升级负责人</text>
+
+            <line x1="480" y1="86" x2="480" y2="122" stroke="#3265f4" stroke-width="2" marker-end="url(#arrBlue)"/>
+            <text x="492" y="109" fill="#3265f4" font-size="11" font-weight="600">HTTPS · REST + Idempotency-Key + SSE 断线续传</text>
+
+            <!-- FastAPI Backend -->
+            <rect x="20" y="124" width="600" height="164" rx="12" fill="#f7f5ff" stroke="#d4c8fb"/>
+            <text x="38" y="147" fill="#5b3ec4" font-size="12" font-weight="700">Python 后端（FastAPI 模块化单体 · app/）</text>
+
+            <rect x="38" y="160" width="176" height="51" rx="8" fill="#fff" stroke="#d4c8fb"/>
+            <text x="126" y="182" text-anchor="middle" fill="#15213a" font-size="12.2" font-weight="700">Auth &amp; Action RBAC</text>
+            <text x="126" y="199" text-anchor="middle" fill="#6b7890" font-size="10.5">SSO · 按动作实时鉴权</text>
+
+            <rect x="230" y="160" width="180" height="51" rx="8" fill="#fff" stroke="#d4c8fb"/>
+            <text x="320" y="182" text-anchor="middle" fill="#15213a" font-size="12.2" font-weight="700">Domains 责任田</text>
+            <text x="320" y="199" text-anchor="middle" fill="#6b7890" font-size="10.5">动态 R1..Rn · 唯一升级兜底</text>
+
+            <rect x="426" y="160" width="176" height="51" rx="8" fill="#fff" stroke="#d4c8fb"/>
+            <text x="514" y="182" text-anchor="middle" fill="#15213a" font-size="12.2" font-weight="700">Tickets &amp; Transfers</text>
+            <text x="514" y="199" text-anchor="middle" fill="#6b7890" font-size="10.5">有序锁 · transfer_id · version</text>
+
+            <rect x="38" y="222" width="176" height="51" rx="8" fill="#fff" stroke="#d4c8fb"/>
+            <text x="126" y="244" text-anchor="middle" fill="#15213a" font-size="12.2" font-weight="700">Docs &amp; Attachments</text>
+            <text x="126" y="261" text-anchor="middle" fill="#6b7890" font-size="10.5">wiki_key 去重 · 暂存绑定</text>
+
+            <rect x="230" y="222" width="180" height="51" rx="8" fill="#fff" stroke="#d4c8fb"/>
+            <text x="320" y="244" text-anchor="middle" fill="#15213a" font-size="12.2" font-weight="700">Points &amp; Outbox</text>
+            <text x="320" y="261" text-anchor="middle" fill="#6b7890" font-size="10.5">联合唯一账本 · 同事务事件</text>
+
+            <rect x="426" y="222" width="176" height="51" rx="8" fill="#ecfdf7" stroke="#8fdcc0"/>
+            <text x="514" y="244" text-anchor="middle" fill="#075943" font-size="12.2" font-weight="700">AI Orchestrator</text>
+            <text x="514" y="261" text-anchor="middle" fill="#0c8966" font-size="10.5">ai_generations · ACL 前置</text>
+
+            <!-- Async Worker -->
+            <rect x="648" y="124" width="292" height="164" rx="12" fill="#fff8ee" stroke="#f9d198"/>
+            <text x="666" y="147" fill="#9a5004" font-size="12" font-weight="700">异步 Worker（ARQ + Outbox 中继）</text>
+
+            <rect x="666" y="160" width="122" height="51" rx="8" fill="#fff" stroke="#f9d198"/>
+            <text x="727" y="182" text-anchor="middle" fill="#15213a" font-size="11.8" font-weight="700">到期升级巡检</text>
+            <text x="727" y="199" text-anchor="middle" fill="#6b7890" font-size="10">按 due_at + 行锁</text>
+
+            <rect x="800" y="160" width="124" height="51" rx="8" fill="#fff" stroke="#f9d198"/>
+            <text x="862" y="182" text-anchor="middle" fill="#15213a" font-size="11.8" font-weight="700">Outbox 投递器</text>
+            <text x="862" y="199" text-anchor="middle" fill="#6b7890" font-size="10">校验轮次 · 幂等重试</text>
+
+            <rect x="666" y="222" width="122" height="51" rx="8" fill="#fff" stroke="#f9d198"/>
+            <text x="727" y="244" text-anchor="middle" fill="#15213a" font-size="11.8" font-weight="700">版本化向量索引</text>
+            <text x="727" y="261" text-anchor="middle" fill="#6b7890" font-size="10">doc_version 防覆盖</text>
+
+            <rect x="800" y="222" width="124" height="51" rx="8" fill="#fff" stroke="#f9d198"/>
+            <text x="862" y="244" text-anchor="middle" fill="#15213a" font-size="11.8" font-weight="700">镜像 &amp; 孤儿清理</text>
+            <text x="862" y="261" text-anchor="middle" fill="#6b7890" font-size="10">git fetch · 过期附件</text>
+
+            <!-- Connection line API -> Outbox -->
+            <line x1="620" y1="205" x2="646" y2="205" stroke="#b46006" stroke-width="1.8" stroke-dasharray="4 2" marker-end="url(#arrAmber)"/>
+
+            <!-- Clean Vertical Connectors ending at y=336 -->
+            <line x1="144" y1="288" x2="144" y2="334" stroke="#0c8966" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+            <text x="150" y="317" fill="#0c8966" font-size="10" font-weight="600">PG + Outbox</text>
+
+            <line x1="341" y1="288" x2="341" y2="334" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+            <text x="347" y="317" fill="#64748b" font-size="10">队列 / 缓存</text>
+
+            <line x1="504" y1="288" x2="504" y2="334" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+            <text x="510" y="317" fill="#64748b" font-size="10">私有截图</text>
+
+            <path d="M582,288 L582,306 L685,306 L685,334" fill="none" stroke="#0c8966" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrGreen)"/>
+            <text x="634" y="301" text-anchor="middle" fill="#0c8966" font-size="10" font-weight="600">LLM API</text>
+
+            <line x1="852" y1="288" x2="852" y2="334" stroke="#cc364f" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arrSlate)"/>
+            <text x="858" y="317" fill="#cc364f" font-size="10" font-weight="600">UDS + :ro</text>
+
+            <path d="M726,288 L726,321 L252,321 L252,334" fill="none" stroke="#b46006" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#arrAmber)"/>
+
+            <!-- Infra Layer -->
+            <rect x="20" y="336" width="920" height="120" rx="12" fill="#f0faf8" stroke="#c3e6dc"/>
+            <text x="38" y="360" fill="#0d6e58" font-size="12" font-weight="700">数据与安全基础设施层（同机沙箱禁网，仅挂载共享 Unix Socket 目录）</text>
+
+            <rect x="38" y="374" width="212" height="66" rx="10" fill="#fff" stroke="#9fd8c7"/>
+            <text x="144" y="399" text-anchor="middle" fill="#15213a" font-size="12.8" font-weight="700">PostgreSQL 16 + pgvector</text>
+            <text x="144" y="419" text-anchor="middle" fill="#6b7890" font-size="10.8">业务 · Outbox · 全文/向量索引</text>
+
+            <rect x="266" y="374" width="150" height="66" rx="10" fill="#fff" stroke="#9fd8c7"/>
+            <text x="341" y="399" text-anchor="middle" fill="#15213a" font-size="12.8" font-weight="700">Redis 7</text>
+            <text x="341" y="419" text-anchor="middle" fill="#6b7890" font-size="10.8">ARQ 调度 · 短期缓存</text>
+
+            <rect x="432" y="374" width="158" height="66" rx="10" fill="#fff" stroke="#9fd8c7"/>
+            <text x="511" y="399" text-anchor="middle" fill="#15213a" font-size="12.8" font-weight="700">MinIO / S3</text>
+            <text x="511" y="419" text-anchor="middle" fill="#6b7890" font-size="10.8">私有截图（TTL 清理）</text>
+
+            <rect x="606" y="374" width="158" height="66" rx="10" fill="#fff" stroke="#9fd8c7"/>
+            <text x="685" y="399" text-anchor="middle" fill="#15213a" font-size="12.8" font-weight="700">内部 LLM Gateway</text>
+            <text x="685" y="419" text-anchor="middle" fill="#6b7890" font-size="10.8">文本 + 多模态临时识图</text>
+
+            <rect x="780" y="374" width="144" height="66" rx="10" fill="#fff0f3" stroke="#f7c2cc"/>
+            <text x="852" y="399" text-anchor="middle" fill="#a21c36" font-size="12.2" font-weight="700">只读代码沙箱容器</text>
+            <text x="852" y="419" text-anchor="middle" fill="#b4324a" font-size="10.2">--network none · UDS</text>
+          </svg>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>层级</th><th>选型</th><th>v2 评审强化点</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Web &amp; 流式</strong></td><td><span class="mono">Python 3.12 + FastAPI + Uvicorn</span></td><td>建单与 AI 生成解耦：<code>POST /api/tickets</code> 凭 <code>client_request_id</code> 幂等落库，SSE 独立续传。</td></tr>
+                <tr><td><strong>数据库</strong></td><td><span class="mono">PostgreSQL 16 + pgvector</span></td><td>一库承载业务事务、<code>outbox_events</code> 发件箱、部分唯一防刷约束、全文及向量索引。</td></tr>
+                <tr><td><strong>可靠性任务</strong></td><td><span class="mono">Redis 7 + ARQ + Outbox</span></td><td>DB 事务先写事件表，Worker 定时扫未投递事件，发送前复核轮次是否仍有效；支持 <code>doc_version</code> 防旧索引覆盖。</td></tr>
+                <tr><td><strong>附件存储</strong></td><td><span class="mono">MinIO / S3</span></td><td>暂存上传绑定 <code>uploader_id + expires_at</code>，发送消息时校验归属、未绑定与 ≤3 张，定时清理孤儿对象。</td></tr>
+                <tr><td><strong>代码沙箱</strong></td><td><span class="mono">FastAPI + ripgrep（隔离容器）</span></td><td>修复原 TCP 与 <code>--network none</code> 冲突：<strong>同机通过 Unix Domain Socket</strong> 通信；跨主机则走受限内网并配出入站白名单。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 02: Module Structure -->
+      <section class="sec" id="structure">
+        <div class="sec-head">
+          <span class="sec-badge">02</span>
+          <h2>Python 后端目录与模块分层</h2>
+        </div>
+        <p class="sec-desc">点击左侧任意模块查看 v2 职责与并发 / 安全约束。</p>
+
+        <div class="tree-grid">
+          <div class="tree-pane" id="module-tree">
+            <div class="tree-static">backend/</div>
+            <div class="tree-static">├── app/</div>
+            <button class="tree-btn" data-mod="main" type="button"><span>│   ├── main.py</span><span class="tree-tag">入口</span></button>
+            <button class="tree-btn" data-mod="core" type="button"><span>│   ├── core/</span><span class="tree-tag">底座</span></button>
+            <div class="tree-static">│   ├── modules/</div>
+            <button class="tree-btn" data-mod="auth" type="button"><span>│   │   ├── auth/</span><span class="tree-tag">RBAC</span></button>
+            <button class="tree-btn" data-mod="domains" type="button"><span>│   │   ├── domains/</span><span class="tree-tag">责任田</span></button>
+            <button class="tree-btn active" data-mod="tickets" type="button"><span>│   │   ├── tickets/</span><span class="tree-tag">核心流转</span></button>
+            <button class="tree-btn" data-mod="attachments" type="button"><span>│   │   ├── attachments/</span><span class="tree-tag">暂存隔离</span></button>
+            <button class="tree-btn" data-mod="documents" type="button"><span>│   │   ├── documents/</span><span class="tree-tag">Wiki/ACL</span></button>
+            <button class="tree-btn" data-mod="ai" type="button"><span>│   │   ├── ai/</span><span class="tree-tag">解耦生成</span></button>
+            <button class="tree-btn" data-mod="points" type="button"><span>│   │   ├── points/</span><span class="tree-tag">联合唯一</span></button>
+            <button class="tree-btn" data-mod="notifications" type="button"><span>│   │   └── notifications/</span><span class="tree-tag">Outbox</span></button>
+            <button class="tree-btn" data-mod="workers" type="button"><span>│   └── workers/</span><span class="tree-tag">ARQ</span></button>
+            <button class="tree-btn" data-mod="sandbox" type="button"><span>├── sandbox_service/</span><span class="tree-tag">UDS 沙箱</span></button>
+            <div class="tree-static">├── migrations/        # Alembic 迁移</div>
+            <div class="tree-static">├── tests/             # pytest + 并发测试</div>
+            <div class="tree-static">└── pyproject.toml</div>
+          </div>
+          <div class="mod-detail" id="module-detail"></div>
+        </div>
+      </section>
+
+      <!-- Section 03: Database & ER -->
+      <section class="sec" id="database">
+        <div class="sec-head">
+          <span class="sec-badge">03</span>
+          <h2>核心数据模型与防刷 / 并发约束</h2>
+        </div>
+        <p class="sec-desc">新增 <code>ticket_transfers</code>、<code>outbox_events</code>、<code>ai_generations</code> 三张关键表，并按评审 PGlite 实测结果收紧全部部分唯一索引与联合检查约束。</p>
+
+        <div class="diagram-card">
+          <div class="diagram-cap">
+            <b>图 2：PostgreSQL 核心实体关系图（v2）</b>
+            <span>虚线框为 DB 级强约束 · 已修正 owner/backup 歧义并拆出转交与 Outbox 表</span>
+          </div>
+          <svg viewBox="0 0 960 416" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="v2 数据库 ER 关系图">
+            <!-- Row 1 -->
+            <rect x="20" y="18" width="184" height="106" rx="10" fill="#fff" stroke="#3265f4" stroke-width="1.6"/>
+            <rect x="20" y="18" width="184" height="26" rx="10" fill="#3265f4"/><rect x="20" y="34" width="184" height="10" fill="#3265f4"/>
+            <text x="112" y="36" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">users</text>
+            <text x="30" y="62" fill="#15213a" font-size="10.4" font-family="ui-monospace,monospace">PK id, emp_no (UQ)</text>
+            <text x="30" y="79" fill="#3d4d68" font-size="10.4" font-family="ui-monospace,monospace">name, title, is_active</text>
+            <text x="30" y="96" fill="#3265f4" font-size="10.4" font-family="ui-monospace,monospace" font-weight="700">role: user|dev|admin</text>
+            <text x="30" y="113" fill="#0c8966" font-size="9.8" font-family="ui-monospace,monospace">分派时按 id 升序锁行</text>
+
+            <rect x="234" y="18" width="212" height="106" rx="10" fill="#fff" stroke="#6e4fd6" stroke-width="1.6"/>
+            <rect x="234" y="18" width="212" height="26" rx="10" fill="#6e4fd6"/><rect x="234" y="34" width="212" height="10" fill="#6e4fd6"/>
+            <text x="340" y="36" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">responsibility_groups / modules</text>
+            <text x="244" y="62" fill="#15213a" font-size="10.2" font-family="ui-monospace,monospace">groups: id, layer, topics</text>
+            <text x="244" y="79" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">modules: id, group_id, title</text>
+            <text x="244" y="96" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">owner_id, backup_id (可跨模块)</text>
+            <text x="244" y="113" fill="#0c8966" font-size="9.8" font-family="ui-monospace,monospace" font-weight="700">CHK owner_id &lt;&gt; backup_id</text>
+
+            <rect x="476" y="18" width="232" height="106" rx="10" fill="#fff" stroke="#b46006" stroke-width="1.6"/>
+            <rect x="476" y="18" width="232" height="26" rx="10" fill="#b46006"/><rect x="476" y="34" width="232" height="10" fill="#b46006"/>
+            <text x="592" y="36" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">system_settings (单行)</text>
+            <text x="486" y="62" fill="#15213a" font-size="10.2" font-family="ui-monospace,monospace">duty_user_id</text>
+            <text x="486" y="79" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">escalation_owner_id (唯一兜底)</text>
+            <text x="486" y="96" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">escalation_backup_id (替补)</text>
+            <text x="486" y="113" fill="#b46006" font-size="9.8" font-family="ui-monospace,monospace">threshold=3 · escalate=30m</text>
+
+            <rect x="738" y="18" width="202" height="106" rx="10" fill="#fff" stroke="#0c8966" stroke-width="1.8"/>
+            <rect x="738" y="18" width="202" height="26" rx="10" fill="#0c8966"/><rect x="738" y="34" width="202" height="10" fill="#0c8966"/>
+            <text x="839" y="36" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">point_ledger</text>
+            <text x="748" y="62" fill="#15213a" font-size="9.4" font-family="ui-monospace,monospace">user_id, ref_type, ref_id, score</text>
+            <rect x="746" y="71" width="186" height="44" rx="6" fill="#e9faf3" stroke="#0c8966" stroke-dasharray="3 2"/>
+            <text x="839" y="88" text-anchor="middle" fill="#075943" font-size="9.3" font-family="ui-monospace,monospace" font-weight="700">UQ answer(ref_id, user_id)</text>
+            <text x="839" y="103" text-anchor="middle" fill="#075943" font-size="9.3" font-family="ui-monospace,monospace" font-weight="700">UQ manual(ref_id) · ck_points</text>
+
+            <!-- Row 2 -->
+            <rect x="20" y="176" width="222" height="148" rx="10" fill="#fff" stroke="#3265f4" stroke-width="1.8"/>
+            <rect x="20" y="176" width="222" height="26" rx="10" fill="#3265f4"/><rect x="20" y="192" width="222" height="10" fill="#3265f4"/>
+            <text x="131" y="194" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">tickets</text>
+            <text x="30" y="220" fill="#15213a" font-size="10.2" font-family="ui-monospace,monospace">PK id, client_request_id(UQ)</text>
+            <text x="30" y="237" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">module_id, author, handler, duty</text>
+            <text x="30" y="254" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">round_no, receiver_role, status</text>
+            <text x="30" y="271" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">assigned_at, due_at, next_action</text>
+            <rect x="28" y="284" width="206" height="28" rx="6" fill="#eef3ff" stroke="#3265f4" stroke-dasharray="3 2"/>
+            <text x="131" y="302" text-anchor="middle" fill="#1d48cc" font-size="9.8" font-family="ui-monospace,monospace" font-weight="700">version INT (全部写操作校验)</text>
+
+            <rect x="272" y="176" width="194" height="148" rx="10" fill="#fff" stroke="#d97706" stroke-width="1.6"/>
+            <rect x="272" y="176" width="194" height="26" rx="10" fill="#d97706"/><rect x="272" y="192" width="194" height="10" fill="#d97706"/>
+            <text x="369" y="194" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">ticket_transfers</text>
+            <text x="282" y="220" fill="#15213a" font-size="10.2" font-family="ui-monospace,monospace">PK id (transfer_id)</text>
+            <text x="282" y="237" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">FK ticket_id, from/to_user</text>
+            <text x="282" y="254" fill="#3d4d68" font-size="10.2" font-family="ui-monospace,monospace">reason, status</text>
+            <text x="282" y="271" fill="#6b7890" font-size="9.6" font-family="ui-monospace,monospace">pending|accepted|rejected</text>
+            <rect x="280" y="284" width="178" height="28" rx="6" fill="#fff4e5" stroke="#d97706" stroke-dasharray="3 2"/>
+            <text x="369" y="302" text-anchor="middle" fill="#8a4703" font-size="9.2" font-family="ui-monospace,monospace" font-weight="700">UQ(ticket_id) pending</text>
+
+            <rect x="496" y="176" width="212" height="148" rx="10" fill="#fff" stroke="#4f6fd6" stroke-width="1.6"/>
+            <rect x="496" y="176" width="212" height="26" rx="10" fill="#4f6fd6"/><rect x="496" y="192" width="212" height="10" fill="#4f6fd6"/>
+            <text x="602" y="194" text-anchor="middle" fill="#fff" font-size="11.2" font-weight="700">messages / attachments / outbox</text>
+            <text x="506" y="220" fill="#15213a" font-size="10" font-family="ui-monospace,monospace">ticket_messages (is_formal)</text>
+            <text x="506" y="238" fill="#3d4d68" font-size="10" font-family="ui-monospace,monospace">attachments: uploader, ttl</text>
+            <text x="506" y="255" fill="#cc364f" font-size="9.5" font-family="ui-monospace,monospace" font-weight="700">禁止进入草稿 / 公开检索</text>
+            <line x1="506" y1="268" x2="698" y2="268" stroke="#e5eaf2"/>
+            <text x="506" y="286" fill="#15213a" font-size="10" font-family="ui-monospace,monospace">outbox_events (发件箱)</text>
+            <text x="506" y="303" fill="#b46006" font-size="9.4" font-family="ui-monospace,monospace">ai_generations (独立流状态)</text>
+
+            <rect x="738" y="176" width="202" height="148" rx="10" fill="#fff" stroke="#0c8966" stroke-width="1.6"/>
+            <rect x="738" y="176" width="202" height="26" rx="10" fill="#0c8966"/><rect x="738" y="192" width="202" height="10" fill="#0c8966"/>
+            <text x="839" y="194" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="700">knowledge_docs</text>
+            <text x="748" y="220" fill="#15213a" font-size="9.2" font-family="ui-monospace,monospace">author_id(不可变), published_by</text>
+            <text x="748" y="237" fill="#3d4d68" font-size="9.3" font-family="ui-monospace,monospace">wiki_key, title_key, doc_version</text>
+            <text x="748" y="254" fill="#3d4d68" font-size="9.2" font-family="ui-monospace,monospace">source_acl, permission_version</text>
+            <text x="748" y="271" fill="#3d4d68" font-size="10" font-family="ui-monospace,monospace">embedding VECTOR(1024)</text>
+            <rect x="746" y="284" width="186" height="28" rx="6" fill="#e9faf3" stroke="#0c8966" stroke-dasharray="3 2"/>
+            <text x="839" y="302" text-anchor="middle" fill="#075943" font-size="9.2" font-family="ui-monospace,monospace" font-weight="700">UQ wiki_key / title_key / src</text>
+
+            <!-- Clean Non-Crossing Connectors -->
+            <line x1="204" y1="68" x2="234" y2="68" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 3"/>
+            <line x1="446" y1="68" x2="476" y2="68" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 3"/>
+            <line x1="290" y1="124" x2="180" y2="176" stroke="#3265f4" stroke-width="1.6"/>
+            <line x1="242" y1="248" x2="272" y2="248" stroke="#d97706" stroke-width="1.8"/>
+            <text x="250" y="241" fill="#b46006" font-size="9.5" font-weight="700">1:N</text>
+            <!-- tickets -> messages/outbox routed underneath -->
+            <path d="M131,324 L131,354 L602,354 L602,324" fill="none" stroke="#4f6fd6" stroke-width="1.5"/>
+            <rect x="315" y="344" width="142" height="19" rx="9" fill="#eef3ff" stroke="#c7d7ff"/>
+            <text x="386" y="357" text-anchor="middle" fill="#1d48cc" font-size="9.6" font-weight="700">1:N 消息 / 附件 / 事件</text>
+            <!-- tickets -> knowledge_docs routed along outer bottom rail -->
+            <path d="M90,324 L90,388 L839,388 L839,324" fill="none" stroke="#0c8966" stroke-width="1.5" stroke-dasharray="4 3"/>
+            <rect x="404" y="378" width="154" height="19" rx="9" fill="#e9faf3" stroke="#a7e4cd"/>
+            <text x="481" y="391" text-anchor="middle" fill="#075943" font-size="9.6" font-weight="700">1:0..1 唯一脱敏问答草稿</text>
+          </svg>
+        </div>
+
+        <div class="card">
+          <div class="tab-bar" id="schema-tabs" role="tablist" aria-label="数据库表结构切换"></div>
+          <div id="schema-panel" class="card-pad"></div>
+        </div>
+      </section>
+
+      <!-- Section 04: State Machine, Action Auth & Concurrency -->
+      <section class="sec" id="state-rbac">
+        <div class="sec-head">
+          <span class="sec-badge">04</span>
+          <h2>流转状态机、按动作授权与并发控制</h2>
+        </div>
+        <p class="sec-desc">补齐「直派备份 / 未知模块 / 最终负责人」的下一站路由表，并细化每项动作的服务端鉴权与原图可见规则。</p>
+
+        <div class="diagram-card">
+          <div class="diagram-cap">
+            <b>图 3：工单流转、幂等建单与升级状态机（v2）</b>
+            <span>仅 <code>in_progress</code> 允许正式答复 · <code>due_at</code> 由服务端下发</span>
+          </div>
+          <svg viewBox="0 0 960 338" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="v2 工单状态机图">
+            <defs>
+              <marker id="stArr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#475569"/></marker>
+              <marker id="stBlue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#3265f4"/></marker>
+              <marker id="stAmber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#b46006"/></marker>
+              <marker id="stGreen" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#0c8966"/></marker>
+            </defs>
+
+            <rect x="20" y="108" width="142" height="66" rx="12" fill="#eef4ff" stroke="#3265f4" stroke-width="1.6"/>
+            <text x="91" y="131" text-anchor="middle" fill="#15213a" font-size="12.5" font-weight="700">幂等建单落库</text>
+            <text x="91" y="148" text-anchor="middle" fill="#5b6e90" font-size="10.2">client_request_id</text>
+            <text x="91" y="163" text-anchor="middle" fill="#3265f4" font-size="10">立即返回单号</text>
+
+            <rect x="202" y="28" width="160" height="62" rx="12" fill="#ecfdf7" stroke="#0c8966" stroke-width="1.6"/>
+            <text x="282" y="52" text-anchor="middle" fill="#075943" font-size="12.5" font-weight="700">ai_replied</text>
+            <text x="282" y="69" text-anchor="middle" fill="#0c8966" font-size="10.2">独立 ai_generations 流</text>
+            <text x="282" y="83" text-anchor="middle" fill="#0c8966" font-size="9.6">迟到回调不覆盖人工</text>
+
+            <rect x="202" y="150" width="168" height="78" rx="12" fill="#fff4e5" stroke="#d97706" stroke-width="1.8"/>
+            <text x="286" y="174" text-anchor="middle" fill="#8a4703" font-size="12.5" font-weight="700">pending_accept</text>
+            <text x="286" y="191" text-anchor="middle" fill="#a85605" font-size="10.3">round_no · due_at</text>
+            <text x="286" y="207" text-anchor="middle" fill="#a85605" font-size="9.7">有序锁统计 ≥3 分流备份</text>
+            <text x="286" y="220" text-anchor="middle" fill="#8a4703" font-size="9.3">不追溯旧单阈值变更</text>
+
+            <rect x="444" y="150" width="162" height="78" rx="12" fill="#eef3ff" stroke="#3265f4" stroke-width="1.8"/>
+            <text x="525" y="174" text-anchor="middle" fill="#1d48cc" font-size="12.5" font-weight="700">in_progress</text>
+            <text x="525" y="191" text-anchor="middle" fill="#3265f4" font-size="10.3">仅此状态可正式答复</text>
+            <text x="525" y="207" text-anchor="middle" fill="#5b6e90" font-size="9.7">可协查 / 追问 / 交接</text>
+            <text x="525" y="220" text-anchor="middle" fill="#5b6e90" font-size="9.3">排查超时不自动换人</text>
+
+            <rect x="666" y="150" width="138" height="78" rx="12" fill="#f2eeff" stroke="#6e4fd6" stroke-width="1.8"/>
+            <text x="735" y="174" text-anchor="middle" fill="#5135b0" font-size="12.5" font-weight="700">pending_confirm</text>
+            <text x="735" y="191" text-anchor="middle" fill="#6e4fd6" font-size="10.3">待用户确认解决</text>
+            <text x="735" y="207" text-anchor="middle" fill="#6e4fd6" font-size="9.7">首次答复 +1 分</text>
+            <text x="735" y="220" text-anchor="middle" fill="#6e4fd6" font-size="9.3">离开页面不算解决</text>
+
+            <rect x="838" y="28" width="104" height="200" rx="12" fill="#e9faf3" stroke="#0c8966" stroke-width="1.8"/>
+            <text x="890" y="114" text-anchor="middle" fill="#075943" font-size="12.8" font-weight="700">resolved</text>
+            <text x="890" y="135" text-anchor="middle" fill="#0c8966" font-size="10.5">已解决关闭</text>
+            <text x="890" y="155" text-anchor="middle" fill="#0c8966" font-size="9.8">仅含人工答复时</text>
+            <text x="890" y="170" text-anchor="middle" fill="#0c8966" font-size="9.8">生成唯一草稿</text>
+            <text x="890" y="185" text-anchor="middle" fill="#cc364f" font-size="9.3">不含原图/OCR</text>
+
+            <!-- Bottom callouts -->
+            <rect x="190" y="264" width="192" height="54" rx="10" fill="#fff0f3" stroke="#cc364f" stroke-dasharray="4 3"/>
+            <text x="286" y="286" text-anchor="middle" fill="#a21c36" font-size="11.2" font-weight="700">到期升级 + Outbox 事务写</text>
+            <text x="286" y="303" text-anchor="middle" fill="#b4324a" font-size="9.8">同事务写日志/待办/发件箱事件</text>
+
+            <rect x="430" y="264" width="192" height="54" rx="10" fill="#fff4e5" stroke="#d97706" stroke-dasharray="4 3"/>
+            <text x="526" y="286" text-anchor="middle" fill="#8a4703" font-size="11.2" font-weight="700">独立 transfer_id 交接</text>
+            <text x="526" y="303" text-anchor="middle" fill="#a85605" font-size="9.8">旧确认不能接新转交 · 答复取消</text>
+
+            <!-- Arrows -->
+            <path d="M162,126 L202,68" fill="none" stroke="#0c8966" stroke-width="1.8" marker-end="url(#stGreen)"/>
+            <text x="160" y="88" fill="#0c8966" font-size="10.2" font-weight="600">问 AI</text>
+            <path d="M162,156 L202,182" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#stAmber)"/>
+            <text x="150" y="188" fill="#a85605" font-size="10.2" font-weight="600">找人工</text>
+
+            <line x1="286" y1="90" x2="286" y2="148" stroke="#d97706" stroke-width="1.8" marker-end="url(#stAmber)"/>
+            <text x="292" y="123" fill="#a85605" font-size="10">无依据/超时/转人工</text>
+
+            <line x1="362" y1="56" x2="836" y2="56" stroke="#0c8966" stroke-width="1.8" marker-end="url(#stGreen)"/>
+            <text x="600" y="48" text-anchor="middle" fill="#0c8966" font-size="10.8" font-weight="600">AI 已解决（不生成人工草稿、不计分）</text>
+
+            <line x1="370" y1="189" x2="442" y2="189" stroke="#3265f4" stroke-width="1.8" marker-end="url(#stBlue)"/>
+            <text x="406" y="180" text-anchor="middle" fill="#3265f4" font-size="10.2" font-weight="600">接单</text>
+
+            <line x1="606" y1="189" x2="664" y2="189" stroke="#3265f4" stroke-width="1.8" marker-end="url(#stBlue)"/>
+            <text x="635" y="180" text-anchor="middle" fill="#3265f4" font-size="10.2" font-weight="600">答复</text>
+
+            <line x1="804" y1="189" x2="836" y2="189" stroke="#0c8966" stroke-width="1.8" marker-end="url(#stGreen)"/>
+            <text x="820" y="179" text-anchor="middle" fill="#0c8966" font-size="10">确认</text>
+
+            <path d="M735,150 C735,112 525,112 525,148" fill="none" stroke="#475569" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#stArr)"/>
+            <text x="630" y="116" text-anchor="middle" fill="#475569" font-size="10">仍未解决（reopen → in_progress）</text>
+
+            <line x1="286" y1="228" x2="286" y2="262" stroke="#cc364f" stroke-width="1.6" marker-end="url(#stArr)"/>
+            <line x1="525" y1="228" x2="525" y2="262" stroke="#d97706" stroke-width="1.6" marker-end="url(#stArr)"/>
+          </svg>
+        </div>
+
+        <h3 style="margin:18px 0 8px;font-size:15px;">首接与下一站升级路由表（配合 <code>escalation_owner_id</code> / <code>escalation_backup_id</code>）</h3>
+        <div class="card" style="margin-bottom:16px;">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>当前首接 / 状态</th><th>本轮到期仍未接单</th><th>后续规则与前端展示</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>第一责任人首接</strong></td><td>派给可用的第二责任人</td><td>新轮次 <code>round_no+1</code> 重算 <code>due_at</code>；下一次到期交唯一团队负责人。</td></tr>
+                <tr><td><strong>第二责任人直接首接</strong></td><td>直接交团队负责人</td><td>跳过已承担的备份阶段；避免绕回已忙主责。</td></tr>
+                <tr><td><strong>模块未知，值班人首接</strong></td><td>直接交团队负责人</td><td>保留原会话与截图，允许后续显式指定模块重派。</td></tr>
+                <tr><td><strong>已接单（<code>in_progress</code>）</strong></td><td>不自动换人</td><td>允许协查和基于 <code>transfer_id</code> 的显式确认交接。</td></tr>
+                <tr><td><strong>已到最终团队负责人</strong></td><td>保持当前责任归属</td><td>站内突出提醒并允许协调改派；到期后前端区分「已超时，等待调度」与「已转交」。</td></tr>
+                <tr><td><strong>AI 模型宕机 / 熔断（未选模块）</strong></td><td>落入管理员待手工分派队列</td><td>标 <code>routing_source=fallback_manual</code> 并同步提醒值班；管理员手工选模块后按有序锁分派并开启新轮次计时，30m 未分派升级替补负责人。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <h3 style="margin:18px 0 8px;font-size:15px;">按动作细化的服务端授权矩阵（每次请求实时复核）</h3>
+        <div class="card" style="margin-bottom:16px;">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>动作</th><th>服务端硬约束</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>接单（accept）</strong></td><td>仅当前 <code>handler_id</code>，状态必须为 <code>pending_accept</code>，且提问者不能接自己的单；校验 <code>expected_version</code>。</td></tr>
+                <tr><td><strong>正式答复（formal answer）</strong></td><td><strong>仅 <code>in_progress</code> 状态</strong>，仅当前处理人或已受邀协查人（排除提问者）；服务端写入回答人并计 +1 分。</td></tr>
+                <tr><td><strong>指定模块 / 改派 / 交给备份</strong></td><td>处理人、值班人或获授权协调人按状态操作；<strong>AI 降级未分派单由管理员单条/批量手工分派到模块</strong>，进入 <code>pending_accept</code> 并开启新 <code>round_no</code> 重新计时。</td></tr>
+                <tr><td><strong>发起 / 接受 / 拒绝 / 撤回交接</strong></td><td>必须携带独立 <code>transfer_id</code> 与 <code>expected_version</code>；仅 <code>to_user_id</code> 可接受/拒绝，接受前原处理人继续兜底。</td></tr>
+                <tr><td><strong>确认解决 / 仍未解决</strong></td><td>仅提问者（<code>author_id</code>）；确认解决校验状态与版本；仍未解决（reopen）回到 <code>in_progress</code> 继续处理。</td></tr>
+                <tr><td><strong>查看原始截图</strong> <span class="pill green">已拍板</span></td><td><strong>允许</strong>：提问者、处理人、协查人、当班值班人、模块主备、待确认交接目标人及管理员查看；界面显示保密提示，<strong>禁止进入草稿 / 公开问答 / 检索</strong>。</td></tr>
+                <tr><td><strong>上传暂存与绑定附件</strong></td><td>暂存时绑定 <code>uploader_id + expires_at</code>；提交消息时校验归属、未绑定状态且合计 ≤ 3 张，后台清理过期孤儿对象。</td></tr>
+                <tr><td><strong>新增/修改责任田与值班</strong></td><td><strong>仅 <code>role = 'admin'</code></strong>；在途工单不追溯 <code>due_at</code>，仅账号停用触发显式改派。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="mini-card accent-blue">
+            <h4>🔒 并发派单：固定顺序行锁</h4>
+            <p>短事务内按 <strong><code>user_id</code> 升序</strong> 锁定候选人（主责、备份、替补），拿锁后重新统计 <code>pending_accept + in_progress</code>，彻底消除两张新工单读到旧负载而全部派给主责的竞态。</p>
+          </div>
+          <div class="mini-card accent-amber">
+            <h4>📨 可靠通知：事务发件箱（Outbox）</h4>
+            <p>状态变更、审计日志、站内待办与 <code>outbox_events</code> <strong>同事务提交</strong>，唯一键 <code>(ticket_id, round_no, event_type, recipient_id)</code>；Worker 发送前复核轮次未失效，支持幂等键或明确允许重复提醒。</p>
+          </div>
+          <div class="mini-card accent-purple">
+            <h4>🆔 独立 transfer_id 防旧确认串单</h4>
+            <p>T1 撤回后再创建 T2 时，两条交接有独立 <code>transfer_id</code> 且全部写操作递增 <code>tickets.version</code>；T1 的过期确认返回 <code>409 Conflict</code>，绝不会误接 T2 或覆盖正式答复。</p>
+          </div>
+          <div class="mini-card accent-green">
+            <h4>🧮 部分唯一约束防重复计分</h4>
+            <p>按 PGlite 实测结果拆分为 <code>uq_answer(ref_id, user_id)</code>、<code>uq_manual(ref_id)</code> 及联合检查 <code>ck_points</code>；移除可变分值配置，将来调整时用规则版本号保护历史。</p>
+          </div>
+        </div>
+        <div class="callout warn" style="margin-top:13px;">
+          <strong>⚡ AI 模型宕机三级降级与熔断策略：</strong>① <strong>已选模块不依赖 AI</strong>：用户手动指定模块时直接走责任田主备分派；② <strong>熔断 0 秒快速降级</strong>：LLM Gateway 连续失败触发 60s 熔断（或管理员开启 <code>ai_degrade_mode = 'force_manual'</code>），未选模块提问直接标记 <code>routing_source = 'fallback_manual'</code> 进入 <strong>管理员待手工分派队列</strong>，同步提醒值班人且绝不卡顿丢单；③ <strong>管理员接管与自动恢复</strong>：管理员单条或批量选定模块后触发正常主备分流与 30m 计时；网关半开探测恢复后自动切回 <code>auto</code> 模式。
+        </div>
+      </section>
+
+      <!-- Section 05: AI, Wiki ACL & Sandbox -->
+      <section class="sec" id="ai-sandbox">
+        <div class="sec-head">
+          <span class="sec-badge">05</span>
+          <h2>AI 问答、来源权限与 UDS 只读沙箱</h2>
+        </div>
+        <p class="sec-desc">先幂等落库再跑独立 AI 流；检索前强制按用户 ACL 过滤；同机沙箱禁网通过 Unix Domain Socket 调用。</p>
+
+        <div class="diagram-card">
+          <div class="diagram-cap">
+            <b>图 4：解耦 AI 编排、ACL 前置过滤与 UDS 沙箱链路（v2）</b>
+            <span>模型断线 / 超时 / 迟到回调均不会丢失工单或覆盖人工状态</span>
+          </div>
+          <svg viewBox="0 0 960 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="v2 AI 编排与沙箱链路图">
+            <defs>
+              <marker id="aiArr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#3265f4"/></marker>
+            </defs>
+
+            <rect x="18" y="64" width="142" height="86" rx="11" fill="#eef4ff" stroke="#3265f4" stroke-width="1.6"/>
+            <text x="89" y="90" text-anchor="middle" fill="#1d48cc" font-size="11.2" font-weight="700">Step 1 · 幂等建单</text>
+            <text x="89" y="109" text-anchor="middle" fill="#3d4d68" font-size="10.2">保存问题 + 绑定截图</text>
+            <text x="89" y="125" text-anchor="middle" fill="#3265f4" font-size="9.8">创建 ai_generations</text>
+            <text x="89" y="140" text-anchor="middle" fill="#6b7890" font-size="9.4">断线可按单号续传</text>
+
+            <rect x="192" y="64" width="174" height="86" rx="11" fill="#e9faf3" stroke="#0c8966" stroke-width="1.6"/>
+            <text x="279" y="90" text-anchor="middle" fill="#075943" font-size="11.2" font-weight="700">Step 2 · ACL 前置召回</text>
+            <text x="279" y="109" text-anchor="middle" fill="#3d4d68" font-size="10.2">先按用户权限过滤来源</text>
+            <text x="279" y="125" text-anchor="middle" fill="#3d4d68" font-size="10.2">published + source_acl</text>
+            <text x="279" y="140" text-anchor="middle" fill="#0c8966" font-size="9.4">再做精确/全文/向量 RRF</text>
+
+            <rect x="398" y="64" width="170" height="86" rx="11" fill="#f2eeff" stroke="#6e4fd6" stroke-width="1.6"/>
+            <text x="483" y="90" text-anchor="middle" fill="#5135b0" font-size="11.2" font-weight="700">Step 3 · 临时多模态</text>
+            <text x="483" y="109" text-anchor="middle" fill="#3d4d68" font-size="10.2">提取截图报错文案/状态</text>
+            <text x="483" y="125" text-anchor="middle" fill="#cc364f" font-size="9.6" font-weight="700">OCR 文字仅限原会话</text>
+            <text x="483" y="140" text-anchor="middle" fill="#6b7890" font-size="9.2">入公开库须人工脱敏</text>
+
+            <rect x="600" y="64" width="174" height="86" rx="11" fill="#fff0f3" stroke="#cc364f" stroke-width="1.6"/>
+            <text x="687" y="90" text-anchor="middle" fill="#a21c36" font-size="11.2" font-weight="700">Step 4 · UDS 代码沙箱</text>
+            <text x="687" y="109" text-anchor="middle" fill="#3d4d68" font-size="10.2">Unix Domain Socket</text>
+            <text x="687" y="125" text-anchor="middle" fill="#3d4d68" font-size="10.2">rg_search / read_file</text>
+            <text x="687" y="140" text-anchor="middle" fill="#a21c36" font-size="9.4">≤3s 超时 · 敏感文件屏蔽</text>
+
+            <rect x="806" y="64" width="136" height="86" rx="11" fill="#fff4e5" stroke="#d97706" stroke-width="1.6"/>
+            <text x="874" y="90" text-anchor="middle" fill="#8a4703" font-size="11.2" font-weight="700">Step 5 · 守卫写回</text>
+            <text x="874" y="109" text-anchor="middle" fill="#3d4d68" font-size="10.2">检查未被人工接管</text>
+            <text x="874" y="125" text-anchor="middle" fill="#075943" font-size="9.8">有依据：引用+版本</text>
+            <text x="874" y="140" text-anchor="middle" fill="#a85605" font-size="9.8" font-weight="700">无依据/超时：只派一次</text>
+
+            <line x1="160" y1="107" x2="190" y2="107" stroke="#3265f4" stroke-width="2" marker-end="url(#aiArr)"/>
+            <line x1="366" y1="107" x2="396" y2="107" stroke="#3265f4" stroke-width="2" marker-end="url(#aiArr)"/>
+            <line x1="568" y1="107" x2="598" y2="107" stroke="#3265f4" stroke-width="2" marker-end="url(#aiArr)"/>
+            <line x1="774" y1="107" x2="804" y2="107" stroke="#3265f4" stroke-width="2" marker-end="url(#aiArr)"/>
+
+            <text x="687" y="42" text-anchor="middle" fill="#cc364f" font-size="10.8" font-weight="600">同机部署：--network none + :ro 只读卷（跨主机改为受限内网 + 出入站白名单）</text>
+            <path d="M279,150 L279,174 L874,174 L874,152" fill="none" stroke="#0c8966" stroke-width="1.5" stroke-dasharray="4 3"/>
+            <text x="576" y="194" text-anchor="middle" fill="#0c8966" font-size="10.8">命中高置信度且有权时直出；模型 5xx/熔断时，已选模块直派主备，未选模块直入管理员手工分派队列</text>
+          </svg>
+        </div>
+
+        <div class="grid-2">
+          <div class="mini-card accent-green">
+            <h4>📚 Wiki 文档与来源权限（ACL）</h4>
+            <ul>
+              <li><strong>V1（链接模式）</strong>：仅维护 Wiki 名称 + <code>wiki_key</code>/地址，按标题与关键词检索并返回链接，权限由原 Wiki 平台兜底。</li>
+              <li><strong>V2（同步切片）</strong>：持久化 <code>source_id</code>、<code>doc_version</code>、<code>permission_version</code> 与 <code>source_acl</code>；<strong>召回前按身份过滤，历史引用再展时复核权限</strong>，旧索引任务不得覆盖新版本。</li>
+              <li>多模态识图提取的文字/日志仅存私有会话，未人工脱敏禁止写入公开问答与索引。</li>
+            </ul>
+          </div>
+          <div class="mini-card accent-rose">
+            <h4>🔐 只读代码沙箱部署修正</h4>
+            <ul>
+              <li><strong>修正原冲突</strong>：Docker <code>--network none</code> 只有回环设备，独立 API 容器无法走 TCP 端口。</li>
+              <li><strong>同机部署（推荐）</strong>：保留 <code>--network none</code>，经专用共享目录（独立权限）的 <strong>Unix Domain Socket</strong> 暴露受限 RPC。</li>
+              <li><strong>跨主机部署</strong>：使用受限内部网络并配置显式入站/出站防火墙策略。</li>
+              <li>仅提供 <code>list_files / rg_search / read_file</code>，路径穿越校验 + 3s 超时 + <code>.env/*.pem/secret*</code> 黑名单。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 06: API Inventory -->
+      <section class="sec" id="api">
+        <div class="sec-head">
+          <span class="sec-badge">06</span>
+          <h2>核心 REST &amp; SSE API 清单（v2）</h2>
+        </div>
+        <p class="sec-desc">明确拆分「重派/指定模块/交给备份（重新计时）」与「独立 <code>transfer_id</code> 交接（接受前原人兜底）」，并标注并发与幂等要求。</p>
+
+        <div class="card">
+          <div class="tab-bar" id="api-tabs" role="tablist" aria-label="API 分组筛选"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>方法</th><th>路径</th><th>授权 / 并发约束</th><th>行为说明</th></tr>
+              </thead>
+              <tbody id="api-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 07: Roadmap & Review Closure -->
+      <section class="sec" id="roadmap">
+        <div class="sec-head">
+          <span class="sec-badge">07</span>
+          <h2>修订后联调路线与评审闭环表</h2>
+        </div>
+        <p class="sec-desc">按评审建议重排阶段顺序，并单独明确前端从浏览器本地状态迁移到服务端状态机的工作范围。</p>
+
+        <div class="callout warn" style="margin-bottom:14px;">
+          <strong>前端迁移工作量单独估算：</strong>不只是替换 <code>src/storage.js</code>。现有 <code>main.jsx</code>、<code>Work.jsx</code>、<code>Chat.jsx</code>、<code>Flow.jsx</code> 都在浏览器内变更业务状态与硬编码 <code>+30m</code> 计时。后端就绪后需改为：<strong>前端按动作调用接口，仅保留界面草稿与授权缓存；服务端独占状态变更、<code>due_at</code> 与计时</strong>，页面到期时区分「已超时，等待调度」和「已转交」。
+        </div>
+
+        <div class="grid-3" style="margin-bottom:18px;">
+          <div class="mini-card accent-blue">
+            <h4><span class="pill blue">阶段 1</span>核心工单闭环</h4>
+            <ul>
+              <li>搭建 <code>backend/</code> FastAPI + PG 16 + Alembic 迁移（含全部新表与约束）。</li>
+              <li>用受控测试身份跑通：附图提问 → 分派（有序行锁）→ 接单 → <code>in_progress</code> 答复 → 确认 → 积分入账。</li>
+              <li>按评审口径重写原型 <code>tests/model.test.js</code> 中对未接单/待确认直接答复的前置步骤。</li>
+            </ul>
+          </div>
+          <div class="mini-card accent-amber">
+            <h4><span class="pill amber">阶段 2</span>可靠性与并发试运行</h4>
+            <ul>
+              <li>接入企业 SSO、MinIO/S3 私有附件（暂存+绑定+清理）。</li>
+              <li>启用 ARQ Worker 跑通到期升级巡检与 <code>outbox_events</code> 投递、WeLink 通知。</li>
+              <li>双处理人+单用户并发演练：冲突 <code>409</code>、撤回后旧 <code>transfer_id</code> 失效、Worker 中断恢复。</li>
+            </ul>
+          </div>
+          <div class="mini-card accent-green">
+            <h4><span class="pill green">阶段 3</span>AI、受控检索与沙箱</h4>
+            <ul>
+              <li>接入 LLM Gateway、<code>ai_generations</code> 断线续传与临时多模态识图。</li>
+              <li>ACL 尚未打通前保持 V1 Wiki 链接模式；打通后再开 V2 正文切片同步。</li>
+              <li>部署同机 UDS 禁网只读代码沙箱并准备新模块 / 仅截图 / 撤权 / 断流回归样本。</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3 style="margin:14px 0 8px;font-size:15px;">评审意见闭环对照表（10 / 10）</h3>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>#</th><th>评审问题</th><th>v2 修订方案</th><th>关键验收点</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>1</strong></td><td>并发提问全派同一人 &amp; <code>UQ</code> 歧义</td><td>按固定 <code>user_id</code> 升序加行锁后重算负载；移除全局 <code>UQ</code>，保留 <code>CHECK(owner_id&lt;&gt;backup_id)</code></td><td>两条并发请求分到主责与备份（含跨模块共享主责）</td></tr>
+                <tr><td><strong>2</strong></td><td>直派备份/未知模块缺唯一兜底</td><td><code>system_settings</code> 增 <code>escalation_owner_id/backup_id</code>；落库 <code>round_no / due_at / next_action</code>；前端展示服务端截止时间</td><td>备份首接到期直交负责人；在途单不追溯旧阈值</td></tr>
+                <tr><td><strong>3</strong></td><td>升级与通知可能丢或重复</td><td>引入 <code>outbox_events</code> 同事务提交；Worker 发送前核对轮次；索引带 <code>doc_version</code></td><td>提交后/发送后中断恢复均只升一次、待办不丢</td></tr>
+                <tr><td><strong>4</strong></td><td>交接请求缺少独立识别</td><td>拆分 <code>ticket_transfers(transfer_id)</code>；全写操作校验 <code>expected_version</code></td><td>T1 撤回建 T2 后确认 T1 无法改变 T2</td></tr>
+                <tr><td><strong>5</strong></td><td>授权过粗 &amp; 答复口径不一致</td><td>按动作细化鉴权；仅 <code>in_progress</code> 可正式答复；附件暂存绑定与 TTL 清理；原图按拍板允许相关角色查看</td><td>未接单答复被拒；越权读图返回 403</td></tr>
+                <tr><td><strong>6</strong></td><td>Wiki 去重与首次积分约束偏弱</td><td>PGlite 实测部分唯一索引 <code>uq_wiki_key</code> / <code>uq_wiki_title</code> / <code>uq_answer</code> / <code>uq_manual</code> + <code>ck_points</code>；移除可变分值列</td><td>两人给同文档各 +3 被拒；答复写 +3 被拒</td></tr>
+                <tr><td><strong>7</strong></td><td>流式模型中断可能丢工单</td><td><code>client_request_id</code> 幂等先落库；<code>ai_generations</code> 独立管理生成与续传</td><td>发送即关页重试只生成 1 单且迟到回调不覆盖人工</td></tr>
+                <tr><td><strong>8</strong></td><td>来源授权 &amp; 识图脱敏边界</td><td>召回前按 <code>source_acl</code> 过滤并复核历史引用；OCR 文字仅限私有会话</td><td>撤权后检索、引用、计数与缓存均不可见</td></tr>
+                <tr><td><strong>9</strong></td><td><code>--network none</code> 与 TCP 冲突</td><td>同机改用共享目录 Unix Domain Socket；跨主机用受限内网+出入站约束</td><td>禁网沙箱仅可经 UDS 只读查询且超时降级</td></tr>
+                <tr><td><strong>10</strong></td><td>前端迁移范围被低估</td><td>单独估算 <code>main/Work/Chat/Flow</code> 状态与计时服务端化工作量，重排 3 阶段</td><td>先跑通核心工单与并发，最后接真实 AI/沙箱</td></tr>
+                <tr><td><strong>11</strong></td><td>AI 模型宕机时人工分派 <span class="pill amber">新增</span></td><td>网关 60s 熔断 + <code>ai_degrade_mode</code> 手动开关 + <code>routing_source=fallback_manual</code> + 管理员单条/批量指定模块</td><td>模拟 LLM 503/超时，提问不丢且管理员可手工分派至目标模块正常计时</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <span>TeamChat · OpenOps Python 后端技术架构设计稿（v2 评审闭环版）</span>
+        <span>零外部 CDN 依赖 · 可直接双击离线浏览 / 打印 PDF</span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    const MODULES = {
+      main: {
+        title: 'app/main.py',
+        badge: '应用入口',
+        desc: '创建 FastAPI 实例、管理 PG/Redis 连接池生命周期、统一异常响应（含 409 乐观锁冲突、Idempotency-Key 重复返回与 Trace ID 注入）。',
+        items: ['Lifespan 初始化数据库、Redis 与 UDS 沙箱客户端', '统一返回 { code, message, data, latest_version } 方便前端冲突刷新', '挂载全部 REST 与 SSE 路由'],
+        frontend: '对应 src/main.jsx'
+      },
+      core: {
+        title: 'app/core/',
+        badge: '基础设施',
+        desc: '封装配置、异步数据库会话、按动作 RBAC 守卫、MinIO/S3 私有对象存储与 Outbox 写入辅助函数。',
+        items: ['config.py：默认阈值为新工单快照来源（不追溯在途单）', 'database.py：SQLAlchemy 2.0 AsyncSession + 有序行锁工具', 'security.py：SSO/JWT + 动作级权限校验依赖', 'storage.py：私有上传、Magic-Bytes 校验与预签/代理流'],
+        frontend: '替代本地 src/storage.js'
+      },
+      auth: {
+        title: 'app/modules/auth/',
+        badge: '三视角身份',
+        desc: '解析企业 SSO 身份并映射为 user / developer / admin。停用账号自动排除出新分派，并触发在途单显式改派提示。',
+        items: ['GET /api/me 返回身份、角色、负责模块及待办角标', '区分开发与管理员，服务端严格拦截越权写操作'],
+        frontend: '对应 src/main.jsx'
+      },
+      domains: {
+        title: 'app/modules/domains/',
+        badge: '动态责任田',
+        desc: '维护动态 R1..Rn 责任田、主备负责人及唯一升级兜底人（escalation_owner_id / escalation_backup_id）。',
+        items: ['同一成员可负责多个子领域（非全局 UNIQUE）', 'admin 专属：新增一级/二级责任田、调整主备、值班与升级负责人', '在途工单不追溯修改后的阈值或值班人'],
+        frontend: '对应 src/Home.jsx'
+      },
+      tickets: {
+        title: 'app/modules/tickets/',
+        badge: '核心流转引擎',
+        desc: '实现幂等建单、有序行锁负载分流、接单、仅 in_progress 正式答复、重派、独立 transfer_id 交接、AI 降级单管理员手工分派与确认解决。',
+        items: ['dispatch()：按 user_id 升序锁行后统计在手量，防止并发全派主责', '记录 routing_source（user_selected | exact_doc | ai_model | fallback_manual | admin_manual）', 'writes 全部校验操作者 + 来源状态 + expected_version 并递增版本', '支持管理员单条/批量将 AI 故障积压单手工分派到目标模块并启动计时'],
+        frontend: '对应 src/model.js / Chat.jsx / Work.jsx / Flow.jsx'
+      },
+      attachments: {
+        title: 'app/modules/attachments/',
+        badge: '暂存与原图权限',
+        desc: '处理截图暂存、归属校验、绑定消息与孤儿清理；按拍板口径放行相关角色查看原图并严禁入草稿/检索。',
+        items: ['暂存接口绑定 uploader_id 与 expires_at，提交消息时原子绑定（≤3 张）', '查看原图允许：提问者/处理人/协查/值班/主备/待交接人/管理员', '生成草稿、公开问答与 RAG 查询 SQL 绝不关联 attachments'],
+        frontend: '对应 src/Attachments.jsx'
+      },
+      documents: {
+        title: 'app/modules/documents/',
+        badge: 'Wiki 去重与 ACL',
+        desc: '管理脱敏问答与 Wiki 链接文档（只需 Wiki 名称 + 地址）。以不可变 author_id、wiki_key 与 doc_version 保证防重复计分与版本安全。',
+        items: ['manual 按 wiki_key（优先页 ID）与 (module_id, title_key) 双重部分唯一去重', '发布与 +3 积分同事务写入，积分始终归原作者 author_id', 'V2 同步正文时维护 source_acl、permission_version 与 doc_version'],
+        frontend: '对应 src/Documents.jsx / History.jsx'
+      },
+      ai: {
+        title: 'app/modules/ai/',
+        badge: '解耦 AI 与熔断降级',
+        desc: '独立管理 ai_generations 生命周期，内置 LLM Gateway 熔断器（连续失败自动熔断 60s + 管理员强制降级开关）；召回前先做 ACL 过滤。',
+        items: ['模型挂掉/熔断时 0s 快速降级：已选模块直派主备，未选模块入管理员待手工分派队列', '客户端断开或超时不丢工单，迟到回调检测已被人工接管直接放弃', '先过滤 published=true + 当前用户可见 ACL，再执行全文/向量 RRF'],
+        frontend: '对应 src/routing.js / Thread.jsx'
+      },
+      points: {
+        title: 'app/modules/points/',
+        badge: 'PGlite 校验账本',
+        desc: '使用拆分后的部分唯一索引与联合分值检查约束，彻底消除双人同文档 +6 分或错写分值风险。',
+        items: ['uq_answer(ref_id, user_id) · uq_manual(ref_id)', 'CHECK ((answer AND score=1) OR (manual AND score=3))', '移除可变分值配置列，未来变更采用规则版本号'],
+        frontend: '对应 src/Ranking.jsx'
+      },
+      notifications: {
+        title: 'app/modules/notifications/',
+        badge: '事务发件箱',
+        desc: '与业务写入同事务落库 outbox_events，站内待办严格唯一，外部渠道支持幂等键或显式容忍重试。',
+        items: ['唯一键：(ticket_id, round_no, event_type, recipient_id)', '发送前校验该 round_no 是否仍有效，过期提醒不再推送'],
+        frontend: '对应 src/main.jsx (noticesFor)'
+      },
+      workers: {
+        title: 'app/workers/',
+        badge: 'ARQ 异步任务',
+        desc: '承担按 due_at 到期升级巡检、Outbox 投递重试、doc_version 守卫的向量索引、代码镜像同步与过期暂存附件清理。',
+        items: ['escalation.py：FOR UPDATE SKIP LOCKED 扫描 due_at <= NOW()', 'outbox_relay.py：投递 pending 事件至 WeLink/Webhook', 'indexing.py：仅当 doc_version 最新时覆盖 embedding', 'gc.py：清理超过 TTL 未绑定的暂存附件对象'],
+        frontend: '对应 src/model.js (escalate)'
+      },
+      sandbox: {
+        title: 'sandbox_service/',
+        badge: 'UDS 禁网沙箱',
+        desc: '修正原 TCP 与 --network none 冲突。同机通过共享目录 Unix Domain Socket 提供只读代码检索 RPC。',
+        items: ['同机：--network none + :ro 只读挂载 + 独立权限 UDS 目录', '跨主机：受限内部网络 + 显式出入站防火墙策略', '白名单工具：list_files / rg_search / read_file（3s 硬超时）'],
+        frontend: '对应 src/routing.js (codeHint)'
+      }
+    };
+
+    const treeEl = document.getElementById('module-tree');
+    const detailEl = document.getElementById('module-detail');
+    function renderModule(key) {
+      const m = MODULES[key];
+      if (!m) return;
+      detailEl.innerHTML = `
+        <h3><span class="mono" style="color:var(--blue)">${m.title}</span> <span class="pill purple">${m.badge}</span></h3>
+        <p style="margin:0;color:var(--ink-2)">${m.desc}</p>
+        <ul>${m.items.map(i => `<li>${i}</li>`).join('')}</ul>
+        <div class="mod-meta"><span class="pill slate">🔗 ${m.frontend}</span><span class="pill green">v2 评审已强化</span></div>
+      `;
+    }
+    treeEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tree-btn');
+      if (!btn) return;
+      treeEl.querySelectorAll('.tree-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderModule(btn.dataset.mod);
+    });
+    renderModule('tickets');
+
+    const SCHEMAS = [
+      {
+        id: 'users',
+        label: 'users',
+        title: 'users — 用户与三视角角色',
+        note: '并发分派短事务按 user_id 升序 SELECT ... FOR UPDATE 锁行后再统计在手量；停用账号自动排除分派。',
+        sql: 'SELECT id FROM users WHERE id = ANY($1) ORDER BY id FOR UPDATE;',
+        cols: [
+          ['id', 'BIGSERIAL', 'PK', '用户主键'],
+          ['emp_no', 'VARCHAR(64)', 'UNIQUE NOT NULL', '企业 SSO 唯一标识'],
+          ['name / title', 'VARCHAR(64)', 'NOT NULL', '姓名与岗位说明'],
+          ['role', 'VARCHAR(16)', "CHECK IN ('user','developer','admin')", '三视角 RBAC 角色'],
+          ['is_active', 'BOOLEAN', 'DEFAULT TRUE', '停用后触发在途单显式改派']
+        ]
+      },
+      {
+        id: 'domains',
+        label: 'responsibility_*',
+        title: 'responsibility_groups & modules — 动态责任田',
+        note: '已移除易误解的全局 UQ：同一成员可负责多个子领域，仅约束单模块内主备不同人。',
+        sql: 'ALTER TABLE responsibility_modules ADD CONSTRAINT chk_distinct_owners CHECK (owner_id <> backup_id);\nCREATE UNIQUE INDEX uq_module_title ON responsibility_modules (group_id, lower(title));',
+        cols: [
+          ['groups.id', 'VARCHAR(16)', 'PK', 'R1..Rn（管理员可新增）'],
+          ['groups.layer / topics', 'SMALLINT / TEXT[]', 'CHECK 0..2', '三层架构位置与核心关键词'],
+          ['modules.id / group_id', 'VARCHAR', 'PK / FK', '如 R4.1、R10.1'],
+          ['modules.owner_id', 'BIGINT', 'NOT NULL FK → users', '第一责任人（允许兼管多模块）'],
+          ['modules.backup_id', 'BIGINT', 'NOT NULL FK → users', '第二责任人（owner_id <> backup_id）'],
+          ['modules.repo_names', 'TEXT[]', "DEFAULT '{}'", '仅映射关联仓；检索仍须校验用户授权']
+        ]
+      },
+      {
+        id: 'settings',
+        label: 'system_settings',
+        title: 'system_settings — 唯一升级负责人与阈值',
+        note: '新增唯一团队负责人与替补；移除可变分值列（固定 1 / 3）。修改阈值不追溯在途工单。',
+        sql: 'CHECK (id = 1 AND escalation_owner_id <> escalation_backup_id AND overload_threshold >= 1 AND escalate_minutes >= 5);',
+        cols: [
+          ['duty_user_id', 'BIGINT', 'NOT NULL FK → users', '当前项目值班人'],
+          ['escalation_owner_id', 'BIGINT', 'NOT NULL FK → users', '唯一最终升级团队负责人'],
+          ['escalation_backup_id', 'BIGINT', 'NOT NULL FK → users', '负责人不可用/是提问者时的替补'],
+          ['overload_threshold', 'INT', 'DEFAULT 3', '新分派主责在手 ≥3 且备份更闲时分流'],
+          ['escalate_minutes', 'INT', 'DEFAULT 30', '仅用于计算新分派 round 的 due_at'],
+          ['ai_degrade_mode', 'VARCHAR(16)', "CHECK IN ('auto','force_manual')", 'auto: 故障自动熔断；force_manual: 强制管理员手工分派']
+        ]
+      },
+      {
+        id: 'tickets',
+        label: 'tickets',
+        title: 'tickets — 轮次、截止时间与乐观锁',
+        note: '显式保存 round_no / receiver_role / assigned_at / due_at / next_action，前端不再硬编码 +30m。',
+        sql: "CREATE UNIQUE INDEX uq_ticket_req ON tickets(author_id, client_request_id);\nCREATE INDEX idx_ticket_due ON tickets(due_at) WHERE status = 'pending_accept';\nCREATE INDEX idx_ticket_triage ON tickets(created_at) WHERE module_id IS NULL AND status = 'pending_accept';",
+        cols: [
+          ['id', 'VARCHAR(24)', 'PK', '对外单号（如 Q1026）'],
+          ['client_request_id', 'VARCHAR(64)', 'NOT NULL', '与 author_id 联合幂等建单'],
+          ['module_id / author / handler / duty', 'VARCHAR / BIGINT', 'FK', '模块可空（待判断/AI 降级入待分派队列）'],
+          ['routing_source', 'VARCHAR(24)', 'NOT NULL', 'user_selected|exact_doc|ai_model|fallback_manual|admin_manual'],
+          ['round_no / receiver_role', 'INT / VARCHAR', 'NOT NULL', 'primary|backup|duty|admin_triage|escalation'],
+          ['assigned_at / due_at', 'TIMESTAMPTZ', 'NOT NULL / NULLABLE', '服务端写入，换班/改阈值不追溯'],
+          ['next_action', 'VARCHAR(32)', 'NOT NULL', 'to_backup | to_escalation | alert_only'],
+          ['status / version', 'VARCHAR / INT', 'DEFAULT 1', '全写操作校验 expected_version']
+        ]
+      },
+      {
+        id: 'transfers',
+        label: 'ticket_transfers',
+        title: 'ticket_transfers — 独立交接记录',
+        note: '每次交接生成独立 transfer_id；撤回重发后旧确认请求必返回 409 Conflict。',
+        sql: "CREATE UNIQUE INDEX uq_active_transfer ON ticket_transfers(ticket_id) WHERE status = 'pending';",
+        cols: [
+          ['id (transfer_id)', 'UUID / BIGSERIAL', 'PK', '独立标识每一次交接请求'],
+          ['ticket_id', 'VARCHAR(24)', 'FK → tickets.id', '所属工单'],
+          ['from_user_id / to_user_id', 'BIGINT', 'FK → users.id', '仅 to_user_id 可接受/拒绝'],
+          ['reason', 'TEXT', 'NOT NULL', '已查证据与下一步计划（必填）'],
+          ['status', 'VARCHAR(16)', 'NOT NULL', 'pending | accepted | rejected | cancelled'],
+          ['resolved_by / resolved_at', 'BIGINT / TIMESTAMPTZ', 'NULLABLE', '审计处理人与时间']
+        ]
+      },
+      {
+        id: 'messages',
+        label: 'messages & attachments',
+        title: 'ticket_messages & attachments — 暂存绑定与隔离',
+        note: '原图按拍板口径允许相关处理角色查看；但严禁进入草稿、公开问答或 AI 检索。',
+        sql: "CREATE INDEX idx_att_orphan ON attachments(expires_at) WHERE message_id IS NULL;",
+        cols: [
+          ['messages.is_ai / is_formal_answer', 'BOOLEAN', 'DEFAULT FALSE', '仅 in_progress 可写入 is_formal_answer=true'],
+          ['messages.cited_doc_id / cited_version', 'VARCHAR / INT', 'NULLABLE', '记录引用版本便于撤权复核'],
+          ['attachments.uploader_id', 'BIGINT', 'NOT NULL FK', '提交消息时校验归属'],
+          ['attachments.ticket_id / message_id', 'VARCHAR / BIGINT', 'NULLABLE', '暂存期为空，发送时原子绑定（≤3 张）'],
+          ['attachments.expires_at', 'TIMESTAMPTZ', 'NOT NULL', '未绑定暂存过期后由 Worker GC 清理']
+        ]
+      },
+      {
+        id: 'outbox',
+        label: 'outbox & ai_gen',
+        title: 'outbox_events & ai_generations — 可靠事件与 AI 解耦',
+        note: '状态变更与通知事件同事务落库；独立 AI 生成记录避免断流丢单或迟到回调覆盖人工。',
+        sql: "CREATE UNIQUE INDEX uq_outbox_once ON outbox_events(ticket_id, round_no, event_type, recipient_id);\nCREATE INDEX idx_outbox_pending ON outbox_events(next_retry_at) WHERE status = 'pending';",
+        cols: [
+          ['outbox.ticket_id / round_no', 'VARCHAR / INT', 'NOT NULL', '投递前复核当前轮次是否失效'],
+          ['outbox.event_type / recipient_id', 'VARCHAR / BIGINT', 'NOT NULL', '组合唯一防重复站内待办'],
+          ['outbox.status / attempts', 'VARCHAR / INT', 'pending|sent|stale', '失败指数退避重试'],
+          ['ai_gen.id / ticket_id', 'UUID / VARCHAR', 'PK / FK', '一次 AI 回答尝试记录'],
+          ['ai_gen.status / stream_cursor', 'VARCHAR / INT', 'running|done|failed', '支持 SSE 断线续传与超时自动转人工']
+        ]
+      },
+      {
+        id: 'docs',
+        label: 'knowledge_docs',
+        title: 'knowledge_docs — Wiki 键去重、版本与来源 ACL',
+        note: 'author_id 创建后不可变，确保首次发布积分归原作者；旧索引任务凭 doc_version 拒绝覆盖新版本。',
+        sql: "CREATE UNIQUE INDEX uq_wiki_key ON knowledge_docs (wiki_key) WHERE doc_type = 'manual';\nCREATE UNIQUE INDEX uq_wiki_title ON knowledge_docs (module_id, title_key) WHERE doc_type = 'manual';\nCREATE UNIQUE INDEX uq_docs_source_ticket ON knowledge_docs (source_ticket_id) WHERE source_ticket_id IS NOT NULL;\nCREATE INDEX idx_docs_embedding ON knowledge_docs USING hnsw (embedding vector_cosine_ops);",
+        cols: [
+          ['author_id / published_by', 'BIGINT', 'NOT NULL / NULLABLE', 'author_id 不可变，首次发布积分归原作者'],
+          ['wiki_key / title_key', 'TEXT', 'NOT NULL (manual)', '优先 Wiki 页面 ID，否则规范化 URL'],
+          ['doc_version / first_published_at', 'INT / TIMESTAMPTZ', 'DEFAULT 1', '防旧向量任务覆盖；记录首次发布时间'],
+          ['source_acl / permission_version', 'JSONB / INT', 'NOT NULL', 'V2 同步正文时强制前置 ACL 过滤'],
+          ['source_ticket_id', 'VARCHAR(24)', 'PARTIAL UNIQUE', '确保每张工单最多一份草稿'],
+          ['embedding', 'VECTOR(1024)', 'NULLABLE', 'pgvector 语义召回索引']
+        ]
+      },
+      {
+        id: 'ledger',
+        label: 'point_ledger',
+        title: 'point_ledger — 评审 PGlite 实测防刷约束',
+        note: '拆分 answer 与 manual 两条部分唯一索引并加联合分值 CHECK，拒绝双人同文档 +6 或答复 +3。',
+        sql: "CREATE UNIQUE INDEX uq_answer ON point_ledger (ref_id, user_id) WHERE ref_type = 'answer';\nCREATE UNIQUE INDEX uq_manual ON point_ledger (ref_id) WHERE ref_type = 'manual';\nALTER TABLE point_ledger ADD CONSTRAINT ck_points CHECK (\n  (ref_type = 'answer' AND score = 1) OR\n  (ref_type = 'manual' AND score = 3)\n);",
+        cols: [
+          ['id', 'BIGSERIAL', 'PK', '积分流水主键'],
+          ['user_id', 'BIGINT', 'NOT NULL FK', 'answer 归回答人；manual 归不可变 author_id'],
+          ['ref_type', 'VARCHAR(16)', 'NOT NULL', 'answer | manual（问答发布不计分）'],
+          ['ref_id', 'VARCHAR(32)', 'NOT NULL', 'ticket_id 或 doc_id'],
+          ['score', 'SMALLINT', 'CHECK (联合约束)', 'answer 固定 1，manual 固定 3'],
+          ['created_at', 'TIMESTAMPTZ', 'DEFAULT NOW()', '入账时间戳']
+        ]
+      }
+    ];
+
+    const schemaTabs = document.getElementById('schema-tabs');
+    const schemaPanel = document.getElementById('schema-panel');
+    function renderSchema(id) {
+      const s = SCHEMAS.find(x => x.id === id);
+      schemaTabs.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.id === id));
+      schemaPanel.innerHTML = `
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;font-size:15.5px;">${s.title}</h3>
+          <span style="font-size:12px;color:var(--muted);">${s.note}</span>
+        </div>
+        <div class="table-wrap" style="border:1px solid var(--line);border-radius:10px;">
+          <table>
+            <thead><tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr></thead>
+            <tbody>
+              ${s.cols.map(([c, t, k, d]) => `<tr><td class="mono" style="color:var(--ink);font-weight:600;">${c}</td><td class="mono">${t}</td><td><span class="pill slate mono">${k}</span></td><td>${d}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="sql-box">${s.sql}</div>
+      `;
+    }
+    schemaTabs.innerHTML = SCHEMAS.map(s => `<button class="tab-btn" type="button" data-id="${s.id}">${s.label}</button>`).join('');
+    schemaTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab-btn');
+      if (btn) renderSchema(btn.dataset.id);
+    });
+    renderSchema('ledger');
+
+    const API_GROUPS = [
+      ['all', '全部接口'],
+      ['auth', '认证'],
+      ['domain', '责任田 / 管理员'],
+      ['ticket', '建单 / AI / 流转'],
+      ['transfer', '重派与交接'],
+      ['attach', '截图附件'],
+      ['doc', 'Wiki / 历史问答'],
+      ['point', '积分与通知']
+    ];
+    const APIS = [
+      ['auth', 'GET', '/api/me', '已登录', '返回当前用户、角色（user/developer/admin）及负责的模块'],
+      ['auth', 'POST', '/api/auth/sso', '公开', '换取企业 SSO 登录态（HttpOnly Cookie / JWT）'],
+      ['domain', 'GET', '/api/domains/tree', '全部角色', '动态返回三层架构图、主备负责人、值班与升级负责人'],
+      ['domain', 'POST', '/api/admin/domains', '仅 admin', '新增一级责任田（含首个子领域）或新增子领域'],
+      ['domain', 'PATCH', '/api/admin/modules/{id}', '仅 admin', '修改名称、说明、模块数及主备负责人（不追溯在途单）'],
+      ['domain', 'PATCH', '/api/admin/settings', '仅 admin', '更新值班人、升级负责人/替补、阈值及 ai_degrade_mode（auto|force_manual）'],
+      ['ticket', 'POST', '/api/tickets', '已登录 · Idempotency-Key', '幂等先落库问题并绑定暂存截图，立即返回 ticket_id'],
+      ['ticket', 'GET', '/api/tickets/{id}/ai-stream', '提问者 · SSE', '订阅/断线续传独立 ai_generations 流；超时自动派单一次'],
+      ['ticket', 'GET', '/api/tickets / /{id}', '按权限', '返回当前 handler、round_no、due_at、next_action 与 version'],
+      ['ticket', 'POST', '/api/tickets/{id}/accept', 'handler · expected_version', '接单 → in_progress；若被抢先或已超时改派返回 409'],
+      ['ticket', 'POST', '/api/tickets/{id}/messages', '按动作鉴权 · version', '提问者追问；正式答复仅限 in_progress（handler/协查，首次 +1）'],
+      ['ticket', 'POST', '/api/tickets/{id}/handoff', '提问者 · version', 'AI 会话转人工，保留原对话/截图并使迟到 AI 回调失效'],
+      ['ticket', 'POST', '/api/tickets/{id}/resolve', '提问者 · version', '确认解决关闭工单；含人工答复则生成唯一脱敏草稿'],
+      ['ticket', 'POST', '/api/tickets/{id}/reopen', '提问者 · version', '反馈仍未解决，回到 in_progress 继续处理'],
+      ['transfer', 'POST', '/api/tickets/{id}/assign', '协调人/值班/admin · version', '指定模块（含 AI 降级单手工分派）或重派 → 默认有序锁选主/备，可选指定 handler_id 并重新计时'],
+      ['transfer', 'POST', '/api/admin/tickets/batch-assign', '仅 admin · version[]', '批量将 AI 故障期间积压的未分派工单手工分到对应模块并分别通知计时'],
+      ['transfer', 'POST', '/api/tickets/{id}/handoff-backup', '处理人/值班 · version', '交给备份 → 进入 pending_accept 并重新计时'],
+      ['transfer', 'POST', '/api/tickets/{id}/helpers', '处理人/值班 · version', '邀请协查人，原 handler 保持不变'],
+      ['transfer', 'POST', '/api/tickets/{id}/transfers', '处理人/值班 · version', '发起交接，创建独立 transfer_id（接受前原人继续兜底）'],
+      ['transfer', 'POST', '/api/tickets/{id}/transfers/{tid}/accept', '仅 to_user · version', '确认接手 → handler 更新为接收方并进入 in_progress'],
+      ['transfer', 'POST', '/api/tickets/{id}/transfers/{tid}/reject', '仅 to_user · version', '拒绝接手 → 保持原 handler 并写入审计日志'],
+      ['transfer', 'POST', '/api/tickets/{id}/transfers/{tid}/cancel', '发起人/协调 · version', '撤回待确认交接（旧 tid 不可再确认新交接）'],
+      ['attach', 'POST', '/api/attachments/stage', '已登录', '上传暂存截图（Magic-Bytes/≤8 MB），绑定 uploader_id 与 TTL'],
+      ['attach', 'GET', '/api/attachments/{id}', '已拍板授权角色', '提问者/处理人/协查/值班/主备/待交接人/管理员可看原图'],
+      ['doc', 'GET', '/api/history', '按 ACL', 'tab=published|threads|drafts，按可见权限过滤并计数量'],
+      ['doc', 'POST', '/api/docs', '主备 / admin', '新增 Wiki（名称+地址，去重校验 wiki_key）或保存草稿'],
+      ['doc', 'PATCH', '/api/docs/{id}', '作者 / 主备 / admin', '修订 Wiki 链接或脱敏草稿（author_id 不可变、不另计分）'],
+      ['doc', 'POST', '/api/docs/{id}/publish', '主备 / admin', '发布（manual 首次 +3 归原作者；异步更新 doc_version 索引）'],
+      ['point', 'GET', '/api/ranking', 'dev / admin', '贡献积分榜及在手待处理量'],
+      ['point', 'GET', '/api/ranking/{user_id}/ledger', 'dev / admin', '个人积分明细（关联文档或授权工单）'],
+      ['point', 'GET', '/api/notifications', '已登录', '站内唯一待办列表（来自同事务 outbox/待办记录）']
+    ];
+
+    const apiTabs = document.getElementById('api-tabs');
+    const apiBody = document.getElementById('api-tbody');
+    function renderApis(group) {
+      apiTabs.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.g === group));
+      const rows = group === 'all' ? APIS : APIS.filter(a => a[0] === group);
+      apiBody.innerHTML = rows.map(([, m, p, perm, desc]) => {
+        const cls = m === 'GET' ? 'm-get' : m === 'POST' ? 'm-post' : 'm-patch';
+        const permCls = perm.includes('admin') && perm.startsWith('仅') ? 'amber' : perm.includes('version') || perm.includes('to_user') ? 'purple' : perm.includes('主备') || perm.includes('dev') ? 'blue' : 'slate';
+        return `<tr><td><span class="method ${cls}">${m}</span></td><td class="path">${p}</td><td><span class="pill ${permCls}">${perm}</span></td><td>${desc}</td></tr>`;
+      }).join('');
+    }
+    apiTabs.innerHTML = API_GROUPS.map(([k, label]) => `<button class="tab-btn" type="button" data-g="${k}">${label}</button>`).join('');
+    apiTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab-btn');
+      if (btn) renderApis(btn.dataset.g);
+    });
+    renderApis('all');
+
+    const tocLinks = Array.from(document.querySelectorAll('.toc-link'));
+    const sections = tocLinks.map(l => document.querySelector(l.getAttribute('href'))).filter(Boolean);
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.filter(e => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible[0]) {
+        const id = '#' + visible[0].target.id;
+        tocLinks.forEach(l => l.classList.toggle('active', l.getAttribute('href') === id));
+      }
+    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    sections.forEach(sec => observer.observe(sec));
+  </script>
+</body>
+</html>
