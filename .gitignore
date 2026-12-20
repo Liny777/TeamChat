@@ -1,3 +1,9 @@
 node_modules/
 .DS_Store
 dist/*.zip
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+backend/.local_data/
+*.db

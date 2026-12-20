@@ -1,0 +1,105 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: teamchat-postgres
+    environment:
+      POSTGRES_DB: teamchat
+      POSTGRES_USER: teamchat
+      POSTGRES_PASSWORD: teamchat_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U teamchat -d teamchat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: teamchat-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  minio:
+    image: minio/minio:latest
+    container_name: teamchat-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: teamchat_minio
+      MINIO_ROOT_PASSWORD: teamchat_minio_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: teamchat-api
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      TEAMCHAT_DATABASE_URL: postgresql+asyncpg://teamchat:teamchat_dev_password@postgres:5432/teamchat
+      TEAMCHAT_REDIS_URL: redis://redis:6379/0
+      TEAMCHAT_STORAGE_DIR: /data/uploads
+      TEAMCHAT_SANDBOX_UDS_PATH: /run/teamchat-sandbox/sandbox.sock
+      TEAMCHAT_ENV: production
+      TEAMCHAT_ALLOW_DEMO_AUTH: "false"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - uploads_data:/data/uploads
+      - sandbox_uds:/run/teamchat-sandbox:rw
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: teamchat-worker
+    command: python -m app.workers.runner
+    environment:
+      TEAMCHAT_DATABASE_URL: postgresql+asyncpg://teamchat:teamchat_dev_password@postgres:5432/teamchat
+      TEAMCHAT_REDIS_URL: redis://redis:6379/0
+      TEAMCHAT_STORAGE_DIR: /data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - uploads_data:/data/uploads
+
+  # 评审 #9：同机部署保留 --network none，通过共享 UDS 目录提供受限只读 RPC；
+  # 代码快照目录以 :ro 只读挂载，杜绝外联与写篡改。
+  sandbox_service:
+    image: python:3.12-slim
+    container_name: teamchat-sandbox
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["python3", "-c", "import time; print('sandbox placeholder listening on UDS'); time.sleep(10**9)"]
+    volumes:
+      - sandbox_uds:/run/teamchat-sandbox:rw
+      - ./code_snapshots:/repos:ro
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:
+  uploads_data:
+  sandbox_uds:
