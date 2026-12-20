@@ -7,7 +7,7 @@ Create Date: 2026-12-20
 from __future__ import annotations
 
 from alembic import op
-from app.core.database import Base
+from app.core.database import Base, ensure_postgres_extensions_and_sequences_sync
 from app import models  # noqa: F401
 
 revision = "0001_initial_schema"
@@ -18,6 +18,7 @@ depends_on = None
 
 def upgrade() -> None:
     bind = op.get_bind()
+    ensure_postgres_extensions_and_sequences_sync(bind)
     Base.metadata.create_all(bind=bind)
 
 

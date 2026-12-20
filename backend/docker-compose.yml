@@ -23,9 +23,14 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   minio:
-    image: minio/minio:latest
+    image: pgsty/minio:latest
     container_name: teamchat-minio
     command: server /data --console-address ":9001"
     environment:
@@ -36,6 +41,11 @@ services:
       - "9001:9001"
     volumes:
       - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   api:
     build:
@@ -47,6 +57,10 @@ services:
       TEAMCHAT_DATABASE_URL: postgresql+asyncpg://teamchat:teamchat_dev_password@postgres:5432/teamchat
       TEAMCHAT_REDIS_URL: redis://redis:6379/0
       TEAMCHAT_STORAGE_DIR: /data/uploads
+      TEAMCHAT_S3_ENDPOINT: http://minio:9000
+      TEAMCHAT_S3_ACCESS_KEY: teamchat_minio
+      TEAMCHAT_S3_SECRET_KEY: teamchat_minio_password
+      TEAMCHAT_S3_BUCKET: teamchat-attachments
       TEAMCHAT_SANDBOX_UDS_PATH: /run/teamchat-sandbox/sandbox.sock
       TEAMCHAT_ENV: production
       TEAMCHAT_ALLOW_DEMO_AUTH: "false"
@@ -71,6 +85,10 @@ services:
       TEAMCHAT_DATABASE_URL: postgresql+asyncpg://teamchat:teamchat_dev_password@postgres:5432/teamchat
       TEAMCHAT_REDIS_URL: redis://redis:6379/0
       TEAMCHAT_STORAGE_DIR: /data/uploads
+      TEAMCHAT_S3_ENDPOINT: http://minio:9000
+      TEAMCHAT_S3_ACCESS_KEY: teamchat_minio
+      TEAMCHAT_S3_SECRET_KEY: teamchat_minio_password
+      TEAMCHAT_S3_BUCKET: teamchat-attachments
     depends_on:
       postgres:
         condition: service_healthy

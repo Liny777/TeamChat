@@ -6,12 +6,12 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.database import lock_users_in_order
+from app.core.database import is_postgres, lock_users_in_order
 from app.models import (
     AIGeneration,
     Attachment,
@@ -46,15 +46,28 @@ def _as_utc(dt: datetime | None) -> datetime | None:
 
 
 async def _next_ticket_id(db: AsyncSession) -> str:
+    if is_postgres(db):
+        val = (await db.execute(text("SELECT nextval('ticket_id_seq')"))).scalar_one()
+        return f"Q{int(val)}"
     ids = (await db.execute(select(Ticket.id))).scalars().all()
     nums = [int(m.group(1)) for tid in ids if (m := re.fullmatch(r"Q(\d+)", tid))]
     return f"Q{(max(nums) if nums else 1020) + 1}"
 
 
 async def _next_doc_id(db: AsyncSession) -> str:
+    if is_postgres(db):
+        val = (await db.execute(text("SELECT nextval('doc_id_seq')"))).scalar_one()
+        return f"D{int(val)}"
     ids = (await db.execute(select(KnowledgeDoc.id))).scalars().all()
     nums = [int(m.group(1)) for did in ids if (m := re.fullmatch(r"D(\d+)", did))]
     return f"D{(max(nums) if nums else 120) + 1}"
+
+
+async def _get_ticket_for_update(db: AsyncSession, ticket_id: str) -> Ticket | None:
+    if is_postgres(db):
+        stmt = select(Ticket).where(Ticket.id == ticket_id).with_for_update()
+        return (await db.execute(stmt)).scalar_one_or_none()
+    return await db.get(Ticket, ticket_id)
 
 
 async def emit_event(
@@ -522,11 +535,12 @@ async def create_ticket(
 
     Returns ``(serialized_ticket, created_flag)``.
     """
+    author_id = author.id
     req_id = (client_request_id or new_id("req_")).strip()
     existing = (
         await db.execute(
             select(Ticket).where(
-                Ticket.author_id == author.id,
+                Ticket.author_id == author_id,
                 Ticket.client_request_id == req_id,
             )
         )
@@ -640,13 +654,14 @@ async def create_ticket(
         existing = (
             await db.execute(
                 select(Ticket).where(
-                    Ticket.author_id == author.id,
+                    Ticket.author_id == author_id,
                     Ticket.client_request_id == req_id,
                 )
             )
         ).scalar_one_or_none()
         if existing is not None:
-            return await serialize_ticket(db, existing, viewer=author), False
+            viewer_fresh = await db.get(User, author_id)
+            return await serialize_ticket(db, existing, viewer=viewer_fresh), False
         raise
 
     first_msg = TicketMessage(
@@ -739,7 +754,7 @@ async def accept_ticket(
     actor: User,
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -791,7 +806,7 @@ async def post_message(
     attachment_ids: list[str] | None = None,
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -919,7 +934,7 @@ async def resolve_ticket(
     actor: User,
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -1001,7 +1016,7 @@ async def reopen_ticket(
     note: str = "",
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -1058,7 +1073,7 @@ async def assign_ticket(
     expected_version: int | None = None,
 ) -> dict:
     """Explicit assign/reassign: resets status to ``pending_accept`` and restarts timer."""
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -1173,7 +1188,7 @@ async def handoff_to_backup(
     actor: User,
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -1303,7 +1318,7 @@ async def create_transfer(
     note: str = "",
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
@@ -1381,7 +1396,7 @@ async def act_on_transfer(
     actor: User,
     expected_version: int | None = None,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)

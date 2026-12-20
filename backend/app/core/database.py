@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -37,6 +37,10 @@ def build_engine(database_url: str | None = None) -> AsyncEngine:
         kwargs["connect_args"] = {"check_same_thread": False}
         if ":memory:" in url:
             kwargs["poolclass"] = StaticPool
+    elif url.startswith("postgresql"):
+        kwargs["pool_size"] = 20
+        kwargs["max_overflow"] = 30
+        kwargs["pool_pre_ping"] = True
     engine = create_async_engine(url, **kwargs)
     if url.startswith("sqlite"):
         @event.listens_for(engine.sync_engine, "connect")
@@ -119,3 +123,33 @@ async def lock_users_in_order(session: AsyncSession, user_ids: Sequence[str]) ->
         stmt = stmt.with_for_update()
     res = await session.execute(stmt)
     return list(res.scalars().all())
+
+
+def ensure_postgres_extensions_and_sequences_sync(conn) -> None:  # type: ignore[no-untyped-def]
+    """Create pgvector extension and atomic ID sequences on PostgreSQL."""
+    if conn.dialect.name != "postgresql":
+        return
+    conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    conn.execute(text("CREATE SEQUENCE IF NOT EXISTS ticket_id_seq START WITH 1027"))
+    conn.execute(text("CREATE SEQUENCE IF NOT EXISTS doc_id_seq START WITH 121"))
+
+
+async def sync_postgres_sequences(session: AsyncSession) -> None:
+    """Align PG sequences with max existing seeded IDs so concurrent creates never collide."""
+    if not is_postgres(session):
+        return
+    await session.execute(
+        text(
+            "SELECT setval('ticket_id_seq', "
+            "GREATEST(1026, COALESCE((SELECT MAX(CAST(SUBSTRING(id FROM 2) AS INTEGER)) "
+            "FROM tickets WHERE id ~ '^Q[0-9]+$'), 1026)))"
+        )
+    )
+    await session.execute(
+        text(
+            "SELECT setval('doc_id_seq', "
+            "GREATEST(120, COALESCE((SELECT MAX(CAST(SUBSTRING(id FROM 2) AS INTEGER)) "
+            "FROM knowledge_docs WHERE id ~ '^D[0-9]+$'), 120)))"
+        )
+    )
+    await session.commit()

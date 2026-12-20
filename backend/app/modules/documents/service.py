@@ -6,10 +6,11 @@ import re
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import is_postgres
 from app.core.security import normalize_wiki_url
 from app.models import KnowledgeDoc, PointLedger, ResponsibilityModule, User
 
@@ -19,6 +20,9 @@ def utcnow() -> datetime:
 
 
 async def _next_doc_id(db: AsyncSession) -> str:
+    if is_postgres(db):
+        val = (await db.execute(text("SELECT nextval('doc_id_seq')"))).scalar_one()
+        return f"D{int(val)}"
     ids = (await db.execute(select(KnowledgeDoc.id))).scalars().all()
     nums = [int(m.group(1)) for did in ids if (m := re.fullmatch(r"D(\d+)", did))]
     return f"D{(max(nums) if nums else 120) + 1}"

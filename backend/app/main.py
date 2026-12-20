@@ -5,9 +5,17 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.core.config import get_settings
-from app.core.database import Base, get_engine, session_scope
+from app.core.database import (
+    Base,
+    ensure_postgres_extensions_and_sequences_sync,
+    get_engine,
+    session_scope,
+    sync_postgres_sequences,
+)
+from app.core.storage import check_storage_health, clear_all_blobs
 from app.modules.ai import service as ai_service
 from app.modules.attachments.router import router as attachments_router
 from app.modules.auth.router import router as auth_router
@@ -24,10 +32,12 @@ async def lifespan(_app: FastAPI):
     settings = get_settings()
     engine = get_engine()
     async with engine.begin() as conn:
+        await conn.run_sync(ensure_postgres_extensions_and_sequences_sync)
         await conn.run_sync(Base.metadata.create_all)
     if settings.auto_seed:
         async with session_scope() as db:
             await seed_database(db)
+            await sync_postgres_sequences(db)
     yield
 
 
@@ -49,9 +59,40 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health", tags=["system"])
     async def health() -> dict:
+        engine = get_engine()
+        dialect = engine.dialect.name
+        pgvector_version: str | None = None
+        if dialect == "postgresql":
+            try:
+                async with engine.connect() as conn:
+                    res = await conn.execute(
+                        text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+                    )
+                    row = res.first()
+                    pgvector_version = row[0] if row else None
+            except Exception:
+                pgvector_version = None
+
+        redis_info: dict = {"configured": bool(settings.redis_url), "connected": False}
+        if settings.redis_url:
+            try:
+                import redis.asyncio as aioredis
+
+                r = aioredis.from_url(settings.redis_url, socket_connect_timeout=2)
+                try:
+                    redis_info["connected"] = bool(await r.ping())
+                finally:
+                    await r.aclose()
+            except Exception as exc:
+                redis_info["error"] = str(exc)
+
         return {
             "status": "ok",
             "env": settings.env,
+            "database_dialect": dialect,
+            "pgvector": pgvector_version,
+            "redis": redis_info,
+            "storage": check_storage_health(),
             "ai_circuit": ai_service.circuit_breaker.status(),
             "sandbox": ai_service.query_sandbox_stub(),
         }
@@ -66,15 +107,13 @@ def create_app() -> FastAPI:
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(ensure_postgres_extensions_and_sequences_sync)
             await conn.run_sync(Base.metadata.create_all)
-        storage_root = settings.storage_dir.resolve()
-        if storage_root.exists():
-            for child in storage_root.iterdir():
-                if child.is_file():
-                    child.unlink(missing_ok=True)
+        clear_all_blobs()
         ai_service.circuit_breaker.reset()
         async with session_scope() as db:
             await seed_database(db)
+            await sync_postgres_sequences(db)
         return {"status": "ok", "message": "演示数据已重置"}
 
     app.include_router(auth_router)

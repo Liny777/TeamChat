@@ -1,4 +1,4 @@
-"""Private attachment storage with Magic-Bytes validation (PNG/JPEG/WebP, <= 8 MB)."""
+"""Private attachment storage (local disk OR MinIO/S3) with Magic-Bytes validation."""
 from __future__ import annotations
 
 import hashlib
@@ -36,6 +36,46 @@ def detect_image_mime(data: bytes) -> str | None:
     return None
 
 
+def _use_s3() -> bool:
+    s = get_settings()
+    return bool(s.s3_endpoint and s.s3_access_key and s.s3_secret_key)
+
+
+def _s3_client():
+    import boto3
+    from botocore.client import Config
+
+    s = get_settings()
+    return boto3.client(
+        "s3",
+        endpoint_url=s.s3_endpoint,
+        aws_access_key_id=s.s3_access_key,
+        aws_secret_access_key=s.s3_secret_key,
+        region_name=s.s3_region,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
+
+
+_bucket_ready: set[tuple[str, str]] = set()
+
+
+def _ensure_s3_bucket() -> str:
+    from botocore.exceptions import ClientError
+
+    s = get_settings()
+    assert s.s3_endpoint is not None
+    cache_key = (s.s3_endpoint, s.s3_bucket)
+    if cache_key in _bucket_ready:
+        return s.s3_bucket
+    client = _s3_client()
+    try:
+        client.head_bucket(Bucket=s.s3_bucket)
+    except ClientError:
+        client.create_bucket(Bucket=s.s3_bucket)
+    _bucket_ready.add(cache_key)
+    return s.s3_bucket
+
+
 def _ensure_storage_root(storage_dir: Path | None = None) -> Path:
     root = (storage_dir or get_settings().storage_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -68,7 +108,6 @@ def save_validated_image(
         detected,
         "application/octet-stream",
     ):
-        # Allow image/jpg alias for jpeg
         if not (declared_content_type.lower() == "image/jpg" and detected == "image/jpeg"):
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -78,11 +117,23 @@ def save_validated_image(
     ext = ALLOWED_MIME_TO_EXT[detected]
     digest = hashlib.sha256(data).hexdigest()
     key = f"{uuid.uuid4().hex}{ext}"
-    root = _ensure_storage_root(storage_dir)
-    dest = (root / key).resolve()
-    if dest.parent != root:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法存储路径")
-    dest.write_bytes(data)
+
+    if storage_dir is None and _use_s3():
+        bucket = _ensure_s3_bucket()
+        _s3_client().put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=data,
+            ContentType=detected,
+            Metadata={"sha256": digest},
+        )
+    else:
+        root = _ensure_storage_root(storage_dir)
+        dest = (root / key).resolve()
+        if dest.parent != root:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法存储路径")
+        dest.write_bytes(data)
+
     return StoredBlob(
         storage_key=key,
         content_type=detected,
@@ -92,6 +143,16 @@ def save_validated_image(
 
 
 def read_blob(storage_key: str, storage_dir: Path | None = None) -> bytes:
+    if storage_dir is None and _use_s3():
+        from botocore.exceptions import ClientError
+
+        bucket = _ensure_s3_bucket()
+        try:
+            obj = _s3_client().get_object(Bucket=bucket, Key=storage_key)
+            return obj["Body"].read()
+        except ClientError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="附件文件不存在") from exc
+
     root = _ensure_storage_root(storage_dir)
     path = (root / storage_key).resolve()
     if path.parent != root or not path.exists():
@@ -100,9 +161,44 @@ def read_blob(storage_key: str, storage_dir: Path | None = None) -> bytes:
 
 
 def delete_blob(storage_key: str, storage_dir: Path | None = None) -> bool:
+    if storage_dir is None and _use_s3():
+        bucket = _ensure_s3_bucket()
+        _s3_client().delete_object(Bucket=bucket, Key=storage_key)
+        return True
+
     root = _ensure_storage_root(storage_dir)
     path = (root / storage_key).resolve()
     if path.parent != root or not path.exists():
         return False
     path.unlink(missing_ok=True)
     return True
+
+
+def clear_all_blobs(storage_dir: Path | None = None) -> None:
+    if storage_dir is None and _use_s3():
+        bucket = _ensure_s3_bucket()
+        client = _s3_client()
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket):
+            objs = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+            if objs:
+                client.delete_objects(Bucket=bucket, Delete={"Objects": objs})
+        return
+
+    root = (storage_dir or get_settings().storage_dir).resolve()
+    if root.exists():
+        for child in root.iterdir():
+            if child.is_file():
+                child.unlink(missing_ok=True)
+
+
+def check_storage_health() -> dict:
+    settings = get_settings()
+    if _use_s3():
+        try:
+            bucket = _ensure_s3_bucket()
+            return {"backend": "minio", "bucket": bucket, "ready": True}
+        except Exception as exc:
+            return {"backend": "minio", "bucket": settings.s3_bucket, "ready": False, "error": str(exc)}
+    _ensure_storage_root()
+    return {"backend": "local", "dir": str(settings.storage_dir), "ready": True}

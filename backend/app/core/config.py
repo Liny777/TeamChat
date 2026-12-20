@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite+aiosqlite:///{(LOCAL_DATA_DIR / 'teamchat.db').as_posix()}"
     redis_url: str | None = None
     storage_dir: Path = LOCAL_DATA_DIR / "uploads"
+    s3_endpoint: str | None = None
+    s3_access_key: str | None = None
+    s3_secret_key: str | None = None
+    s3_bucket: str = "teamchat-attachments"
+    s3_region: str = "us-east-1"
     sandbox_uds_path: str = "/run/teamchat-sandbox/sandbox.sock"
 
     max_attachment_bytes: int = 8 * 1024 * 1024  # 8 MB
