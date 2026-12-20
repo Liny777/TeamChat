@@ -1,0 +1,139 @@
+.attachment-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  white-space: nowrap;
+  min-height: 32px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  color: #566783;
+  font-size: 13px;
+}
+.attachment-button:hover:not(:disabled) {
+  color: var(--blue);
+  background: var(--soft);
+}
+.attachment-button:disabled svg {
+  animation: attachment-spin 1s linear infinite;
+}
+@keyframes attachment-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.attachment-alert {
+  position: fixed;
+  z-index: 80;
+  bottom: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 18px;
+  max-width: min(92vw, 440px);
+  width: max-content;
+  color: #fff;
+  background: #25314c;
+  box-shadow: 0 6px 22px #1424482b;
+  border-radius: 10px;
+  pointer-events: none;
+}
+.attachment-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 9px 0;
+}
+.attachment-item {
+  position: relative;
+}
+.attachment-thumb {
+  display: block;
+  overflow: hidden;
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  cursor: zoom-in;
+  background: white;
+}
+.attachment-thumb:hover {
+  border-color: var(--blue);
+}
+.attachment-thumb img {
+  display: block;
+  width: 76px;
+  height: 56px;
+  object-fit: cover;
+  object-position: top;
+}
+.attachment-remove {
+  position: absolute;
+  right: -7px;
+  top: -7px;
+  color: white;
+  background: #475876;
+  border: 2px solid white;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+}
+.attachment-remove:hover {
+  background: #da4747;
+}
+body:has(.attachment-viewer[open]) {
+  overflow: hidden;
+}
+.attachment-viewer {
+  margin: auto;
+  border: none;
+  border-radius: 14px;
+  max-width: 94vw;
+  max-height: 94dvh;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: white;
+  box-shadow: 0 16px 52px #14234840;
+}
+.attachment-viewer::backdrop {
+  background: #11203ab8;
+  backdrop-filter: blur(3px);
+}
+.attachment-toolbar {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  height: 52px;
+  padding: 0 10px 0 16px;
+  min-width: min(320px, 92vw);
+}
+.attachment-toolbar span {
+  margin-right: auto;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.attachment-toolbar small {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.attachment-viewer > img {
+  display: block;
+  margin: auto;
+  max-width: 94vw;
+  max-height: calc(94dvh - 52px);
+  object-fit: contain;
+}
+@media (max-width: 480px) {
+  .attachment-thumb img {
+    width: 54px;
+    height: 46px;
+  }
+  .attachment-strip {
+    gap: 10px;
+  }
+  .attachment-button {
+    padding-inline: 4px;
+  }
+}

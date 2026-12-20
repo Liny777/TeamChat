@@ -1,0 +1,246 @@
+.history-grid {
+  display: grid;
+  grid-template-columns: 258px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.history-tabs {
+  max-width: 100%;
+}
+.history-badge,
+.history-zero {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  min-width: 18px;
+}
+.history-badge {
+  padding: 0 5px;
+  color: white;
+  background: #da621b;
+  border-radius: 9px;
+  font-weight: 600;
+}
+.history-tree {
+  padding: 12px;
+}
+.history-tree h3 {
+  padding: 9px 12px 13px;
+}
+.history-tree button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  text-align: left;
+  color: #34435c;
+  margin: 2px 0;
+}
+.history-tree button:hover,
+.history-item:hover {
+  background: #f7faff;
+}
+.history-tree button[aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--blue);
+  font-weight: 600;
+}
+.history-all {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+}
+.history-tree button > span:last-child {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.history-tree button[aria-pressed='true'] > span:last-child {
+  color: var(--blue);
+}
+.history-list {
+  overflow: hidden;
+}
+.history-filters,
+.history-context,
+.history-question,
+.history-meta {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.history-filters {
+  padding: 20px 24px;
+}
+.history-filters .search {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  max-width: 430px;
+  margin-right: auto;
+}
+.history-filters .select {
+  max-width: 44%;
+}
+.history-filters select {
+  font-size: 13px;
+  height: 38px;
+  padding-block: 0;
+}
+.history-filters .btn.text {
+  font-size: 13px;
+  gap: 5px;
+}
+.history-context {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 12px 24px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  background: #f8fafe;
+  border-top: 1px solid var(--line);
+}
+.history-context b {
+  font-size: 13px;
+  color: #53647c;
+  font-weight: 500;
+}
+.history-item {
+  position: relative;
+  display: grid;
+  gap: 7px;
+  padding: 20px 50px 20px 24px;
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+}
+.history-item:focus-visible {
+  outline-offset: -3px;
+}
+.history-link {
+  position: absolute;
+  right: 20px;
+  top: calc(50% - 9px);
+  color: #9ba8bd;
+}
+.history-item:hover .history-link,
+.history-item:hover strong {
+  color: var(--blue);
+}
+.history-question strong,
+.history-answer {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  line-height: 1.65;
+}
+.history-question strong {
+  font-size: 15px;
+  line-height: 1.5;
+}
+.history-question .status {
+  flex-shrink: 0;
+  padding: 2px 7px;
+}
+.history-answer {
+  font-size: 13px;
+  color: var(--muted);
+}
+.history-answer b {
+  color: #50617f;
+  font-size: 13px;
+  font-weight: 500;
+}
+.history-meta {
+  flex-wrap: wrap;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.history-meta .pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.history-meta .row {
+  gap: 4px;
+}
+.history-meta time {
+  margin-left: auto;
+}
+@media (max-width: 960px) {
+  .history-grid {
+    grid-template-columns: 226px minmax(0, 1fr);
+    gap: 14px;
+  }
+  .history-tree button {
+    padding-inline: 6px;
+    gap: 7px;
+  }
+  .history-filters,
+  .history-context {
+    padding-inline: 16px;
+  }
+  .history-item {
+    padding-inline: 16px 32px;
+  }
+  .history-link {
+    right: 10px;
+  }
+}
+@media (max-width: 800px) {
+  .history-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .history-tree {
+    display: none;
+  }
+}
+@media (max-width: 580px) {
+  .history-tabs.choice button {
+    padding: 7px 9px;
+    gap: 4px;
+  }
+  .history-tabs.choice button svg {
+    display: none;
+  }
+  .history-filters {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px 14px 12px;
+  }
+  .history-filters .search {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .history-filters .select {
+    flex: 1;
+    max-width: 100%;
+  }
+  .history-context {
+    padding: 10px 14px;
+    gap: 5px 14px;
+  }
+  .history-question {
+    align-items: flex-start;
+    gap: 7px;
+  }
+  .history-question strong {
+    font-size: 14px;
+  }
+  .history-item {
+    padding: 15px 14px;
+  }
+  .history-link {
+    display: none;
+  }
+  .history-meta {
+    gap: 8px;
+  }
+}
