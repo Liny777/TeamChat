@@ -463,3 +463,54 @@ button.work-back {
     margin: 14px 14px 0;
   }
 }
+
+.work-admin-bar {
+  margin-bottom: 18px;
+  padding: 16px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.work-admin-bar b {
+  font-size: 14px;
+}
+.work-admin-bar .muted {
+  font-size: 12px;
+}
+.work-triage-box {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.work-triage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.work-triage-item {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff9ef;
+  border: 1px solid #f7dfbc;
+  font-size: 13px;
+  cursor: pointer;
+}
+.work-triage-id {
+  font-weight: 600;
+  color: #a95f00;
+}
+.work-triage-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

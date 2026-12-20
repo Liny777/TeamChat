@@ -1,5 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
-import { readDemo, writeDemo } from './storage.js'
+import { useEffect, useState, useRef, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   PanelsTopLeft,
@@ -20,9 +19,12 @@ import {
   UserRound,
   Plus,
   ShieldCheck,
+  WifiOff,
+  LoaderCircle,
 } from 'lucide-react'
-import { people, initialState, initialGroups, leader, defaultDeveloper, visitor, isAdmin } from './data.js'
-import { escalate, createQuestion, replaceTicket, workFor, open, canReadDraft, canAdmin } from './model.js'
+import { people, initialGroups, leader, defaultDeveloper, visitor, isAdmin } from './data.js'
+import { workFor, open, canReadDraft, canAdmin } from './model.js'
+import * as api from './api.js'
 import { AppContext, useApp, cx, Brand, Empty, Panel, Avatar, Person, when } from './ui.jsx'
 import { Home, DomainPanel, Settings, AddDomain } from './Home.jsx'
 import { Chat } from './Chat.jsx'
@@ -35,6 +37,7 @@ import './base.css'
 import './home.css'
 import './content.css'
 
+const SESSION_KEY = 'teamchat_demo_actor'
 const pages = [
   ['home', '项目全景', PanelsTopLeft],
   ['chat', '智能问答', MessagesSquare],
@@ -43,33 +46,64 @@ const pages = [
   ['flow', '处理流程', Workflow],
   ['ranking', '积分榜', Trophy],
 ]
-const exampleState = () => ({ ...escalate(initialState()), actor: visitor, developer: defaultDeveloper })
 const userPages = ['home', 'chat', 'history', 'flow']
 const developerPages = ['work', 'home', 'history', 'ranking']
 const adminPages = ['home', 'work', 'history', 'ranking']
-function noticesFor(s) {
-  return [
-    ...s.tickets
-      .filter((q) => q.author === s.actor && q.status === '待确认')
-      .map((q) => ['chat', q, '收到人工回复']),
-    ...s.tickets
-      .filter(
-        (q) =>
-          workFor(s, q) &&
-          open(q) &&
-          (q.handler === s.actor ||
-            q.helpers.includes(s.actor) ||
-            q.transfer?.to === s.actor ||
-            q.duty === s.actor),
-      )
-      .map((q) => [
-        'work',
-        q,
-        q.transfer?.to === s.actor ? '等待交接确认' : q.escalated ? '已升级' : '跟进提醒',
-      ]),
-    ...s.docs.filter((d) => !d.published && canReadDraft(s, d)).map((d) => ['editDoc', d, '草稿待发布']),
-  ]
+
+function loadSessionPref() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed?.actor && people.some((p) => p.name === parsed.actor)) {
+        return {
+          actor: parsed.actor,
+          developer:
+            parsed.developer && !isAdmin(parsed.developer) && parsed.developer !== visitor
+              ? parsed.developer
+              : defaultDeveloper,
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { actor: visitor, developer: defaultDeveloper }
 }
+
+function saveSessionPref(pref) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(pref))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function noticesFor(s) {
+  const serverNotices = (s.notifications || []).map((n) => ({
+    key: 'ntf-' + n.id,
+    notificationId: n.id,
+    where: s.actor === visitor ? 'chat' : 'work',
+    targetId: n.ticket_id,
+    tag: n.is_read ? '已读通知' : '新通知',
+    title: n.title,
+    time: Date.parse(n.created_at) || Date.now(),
+    isRead: n.is_read,
+  }))
+  const draftNotices = (s.docs || [])
+    .filter((d) => !d.published && canReadDraft(s, d))
+    .map((d) => ({
+      key: 'draft-' + d.id,
+      where: 'editDoc',
+      targetId: d.id,
+      tag: '草稿待发布',
+      title: d.title,
+      time: d.time || Date.now(),
+      isRead: false,
+    }))
+  return [...serverNotices, ...draftNotices].sort((a, b) => b.time - a.time)
+}
+
 function Header({ page }) {
   const { s, go, show, actAs } = useApp()
   const isUser = s.actor === visitor
@@ -98,11 +132,15 @@ function Header({ page }) {
       open(q) &&
       (q.handler === s.actor || q.transfer?.to === s.actor || q.helpers.includes(s.actor)),
   )
-  const unread = noticesFor(s).length
+  const unread = noticesFor(s).filter((n) => !n.isRead).length
   const openDialog = (type) => {
     setMenu(false)
     show(type)
   }
+  const roleLabel =
+    people.find((p) => p.name === s.actor)?.role ||
+    s.users?.find((u) => u.name === s.actor)?.role ||
+    '成员'
   return (
     <header className="topbar">
       <div className="wrap top-row">
@@ -169,7 +207,7 @@ function Header({ page }) {
                   {s.actor}
                   {isAdmin(s.actor) && <span className="admin-tag">管理员</span>}
                 </div>
-                <p>{people.find((p) => p.name === s.actor).role}</p>
+                <p>{roleLabel}</p>
               </div>
               {dev && canAdmin(s) && (
                 <button onClick={() => openDialog('addDomain')}>
@@ -196,8 +234,9 @@ function Header({ page }) {
     </header>
   )
 }
+
 function Modal({ type, id, moduleId, groupId }) {
-  const { s, setS, close, go, show, actAs, toast, drafts } = useApp()
+  const { s, close, go, show, actAs, toast, drafts, refresh, runAction } = useApp()
   if (type === 'domain') return <DomainPanel id={id} />
   if (type === 'settings') return <Settings id={id} />
   if (type === 'addDomain') return <AddDomain groupId={groupId} />
@@ -205,7 +244,7 @@ function Modal({ type, id, moduleId, groupId }) {
   if (type === 'editDoc') return <DocEditor id={id} moduleId={moduleId} />
   if (type === 'roles')
     return (
-      <Panel title="切换演示身份" subtitle="管理员可新增责任田和调整负责人。" close={close}>
+      <Panel title="切换演示身份" subtitle="管理员可新增责任田、调整负责人及处理 AI 降级队列。" close={close}>
         <div className="stack tight">
           {[people.at(-1), ...people.slice(0, -1)].map((p) => (
             <button
@@ -235,19 +274,31 @@ function Modal({ type, id, moduleId, groupId }) {
   if (type === 'notifications') {
     const notices = noticesFor(s)
     return (
-      <Panel title="通知中心" subtitle="待办会随接单、确认和审核同步更新。" close={close}>
+      <Panel title="通知中心" subtitle="待办与服务端 Outbox / 站内通知实时同步。" close={close}>
         {notices.length ? (
-          notices.map(([where, x, tag]) => (
+          notices.map((n) => (
             <button
               className="notice"
-              key={x.id}
-              onClick={() => (where === 'editDoc' ? show('editDoc', { id: x.id }) : go(where, x.id))}
+              key={n.key}
+              style={n.isRead ? { opacity: 0.65 } : undefined}
+              onClick={async () => {
+                if (n.notificationId && !n.isRead) {
+                  try {
+                    await api.markNotificationRead(s.actor, n.notificationId)
+                  } catch {
+                    // non-blocking
+                  }
+                  refresh()
+                }
+                if (n.where === 'editDoc') show('editDoc', { id: n.targetId })
+                else go(n.where, n.targetId)
+              }}
             >
               <span className="spread muted">
-                <span>{tag}</span>
-                {when(x.last || x.time)}
+                <span>{n.tag}</span>
+                {when(n.time)}
               </span>
-              <b>{x.title}</b>
+              <b>{n.title}</b>
             </button>
           ))
         ) : (
@@ -261,13 +312,12 @@ function Modal({ type, id, moduleId, groupId }) {
       <Panel center title="体验一次完整问答" close={close}>
         <div className="stack guide">
           <p>
-            1　用项目用户身份粘贴截图并提问，例如「Agent 一直运行没有输出」。查看 AI
-            引用的模拟代码，再选择转人工。
+            1　用项目用户身份粘贴截图并提问，例如「DSH 桌面客户端启动失败」。截图会上传到后端并受授权口径 ① 保护。
           </p>
-          <p>2　在会话中切换为处理人，接单、邀请其他同事或直接回答。切回提问者，确认已经解决。</p>
-          <p>3　在「历史问答」的「待发布」里审核草稿，重新问同一个问题，查看引用。在积分榜查看贡献明细。</p>
+          <p>2　切换到处理人接单、邀请协查或提交正式答复（仅处理中允许正式答复，每人首次 +1 分）。切回提问者确认解决。</p>
+          <p>3　在「管理员视角」的工作台可体验 AI 降级模式开关、待管理员手工分派队列与批量分派，或前往「历史问答」发布草稿。</p>
           <div className="note">
-            原型使用本地规则和示例代码。身份、通知和协作均在当前浏览器模拟，请勿录入真实敏感数据。
+            当前网页已连接真实 Python 3.12 FastAPI 后端与后台 Worker，所有状态、计时、附件鉴权和积分流水均由服务端持久化管理。
           </div>
           <button className="btn" onClick={() => actAs(visitor, 'chat')}>
             以项目用户身份提问
@@ -287,87 +337,225 @@ function Modal({ type, id, moduleId, groupId }) {
           </button>
           <button
             className="btn"
-            onClick={() => {
-              drafts.clear()
-              setS(exampleState())
-              go('home')
-              toast('已恢复初始示例')
-            }}
+            onClick={() =>
+              runAction(async () => {
+                await api.resetDemo(s.actor)
+                drafts.clear()
+                await refresh(s.actor)
+                go('home')
+              }, '后端演示数据已重置')
+            }
           >
             确认重置
           </button>
         </>
       }
     >
-      <p>仅清除本浏览器里本原型的问答、责任田修改、上传文档和新增积分。此操作无法撤销。</p>
+      <p>将调用后端重置接口，清空新增工单、附件、责任田修改、文档与积分流水并重新写入种子数据。</p>
     </Panel>
   )
 }
-function App({ initial }) {
-  const [s, setS] = useState(initial)
-  const [view, setView] = useState({ page: initial.actor === visitor ? 'home' : 'work' })
+
+function emptyShellState(pref) {
+  return {
+    actor: pref.actor,
+    developer: pref.developer,
+    groups: initialGroups,
+    modules: [],
+    duty: '陈默',
+    settings: {},
+    users: people,
+    tickets: [],
+    docs: [],
+    ranking: [],
+    rankingRules: { formal_answer: 1, manual_first_publish: 3, qa_publish: 0 },
+    notifications: [],
+    ledger: [],
+    health: null,
+  }
+}
+
+function App() {
+  const initialPref = useRef(loadSessionPref()).current
+  const [s, setS] = useState(() => emptyShellState(initialPref))
+  const [loading, setLoading] = useState(true)
+  const [apiError, setApiError] = useState('')
+  const [backendOnline, setBackendOnline] = useState(true)
+  const [view, setView] = useState({ page: initialPref.actor === visitor ? 'home' : 'work' })
   const [dialog, setDialog] = useState(null)
   const [message, setMessage] = useState('')
-  const [storageError, setStorageError] = useState(false)
   const timer = useRef()
   const drafts = useRef(new Map())
+  const actorRef = useRef(initialPref.actor)
+  actorRef.current = s.actor
   const { page, id } = view
+
   function close() {
     setDialog(null)
   }
   function show(type, props = {}) {
     setDialog({ type, ...props })
   }
-  function go(page, id, extra = {}) {
-    setView({ page, id, ...extra })
+  function go(nextPage, nextId, extra = {}) {
+    setView({ page: nextPage, id: nextId, ...extra })
     close()
     window.scrollTo(0, 0)
   }
-  function toast(msg) {
+  const toast = useCallback((msg) => {
     clearTimeout(timer.current)
     setMessage(msg)
-    timer.current = setTimeout(() => setMessage(''), 3000)
+    timer.current = setTimeout(() => setMessage(''), 3200)
+  }, [])
+
+  const refresh = useCallback(async (actorOverride) => {
+    const targetActor = actorOverride || actorRef.current
+    try {
+      const snap = await api.fetchSnapshot(targetActor)
+      setS((prev) => ({
+        ...prev,
+        ...snap,
+        actor: targetActor,
+        developer:
+          targetActor !== visitor && !isAdmin(targetActor) ? targetActor : prev.developer,
+      }))
+      setBackendOnline(true)
+      setApiError('')
+      return snap
+    } catch (err) {
+      setBackendOnline(false)
+      setApiError(err?.detail || err?.message || '无法连接后端 API（http://127.0.0.1:8000）')
+      return null
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const runAction = useCallback(
+    async (fn, successMsg) => {
+      try {
+        const result = await fn()
+        if (typeof successMsg === 'function') {
+          const msg = successMsg(result)
+          if (msg) toast(msg)
+        } else if (successMsg) {
+          toast(successMsg)
+        }
+        return result
+      } catch (err) {
+        const msg = err?.detail || err?.message || '操作失败，请稍后重试'
+        toast(msg)
+        if (err?.status === 409) {
+          await refresh()
+        }
+        throw err
+      }
+    },
+    [refresh, toast],
+  )
+
+  async function actAs(nextActor, nextPage, nextId, extra) {
+    const nextDev =
+      nextActor !== visitor && !isAdmin(nextActor) ? nextActor : s.developer || defaultDeveloper
+    saveSessionPref({ actor: nextActor, developer: nextDev })
+    actorRef.current = nextActor
+    setS((prev) => ({ ...prev, actor: nextActor, developer: nextDev }))
+    go(nextPage, nextId, extra)
+    await refresh(nextActor)
+    toast('演示身份已切换为 ' + nextActor)
   }
-  function actAs(actor, page, id, extra) {
-    setS((prev) => ({
-      ...prev,
-      actor,
-      developer: actor !== visitor && !isAdmin(actor) ? actor : prev.developer,
-    }))
-    go(page, id, extra)
-    toast('演示身份已切换为 ' + actor)
-  }
-  function ask(text, opts, previous) {
-    if (!text.trim() && !opts?.images?.length) {
+
+  async function ask(text, opts = {}) {
+    const trimmed = String(text || '').trim()
+    const images = opts.images || []
+    if (!trimmed && !images.length) {
       go('chat', undefined, opts)
       return
     }
-    const q = createQuestion(s, text.trim(), opts, previous)
-    setS(replaceTicket(s, q))
-    go('chat', q.id)
+    const title = trimmed || '请帮我看一下截图中的问题'
+    const reqKey = 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+    const attachmentIds = images.map((img) => img.id).filter((x) => x && String(x).startsWith('att_'))
+    return runAction(async () => {
+      const ticket = await api.createTicket(
+        s.actor,
+        {
+          title,
+          content: title,
+          module_id: opts.moduleId || null,
+          attachment_ids: attachmentIds,
+          ask_ai: !opts.manual,
+        },
+        reqKey,
+      )
+      await refresh(s.actor)
+      go('chat', ticket.id)
+      return ticket
+    }, (ticket) => {
+      if (ticket?.routingSource === 'fallback_manual') {
+        return `AI 当前不可用，${ticket.id} 已进入待管理员手工分派队列`
+      }
+      return `已创建工单 ${ticket?.id}`
+    })
   }
+
   useEffect(() => {
-    writeDemo(s).then(
-      () => setStorageError(false),
-      () => setStorageError(true),
-    )
-  }, [s])
+    refresh(initialPref.actor)
+  }, [refresh])
+
   useEffect(() => {
-    const check = () => setS((prev) => escalate(prev))
-    const tick = setInterval(check, 30000)
-    window.addEventListener('focus', check)
+    const tick = setInterval(() => refresh(), 15000)
+    const onFocus = () => refresh()
+    window.addEventListener('focus', onFocus)
     return () => {
       clearInterval(tick)
-      window.removeEventListener('focus', check)
+      window.removeEventListener('focus', onFocus)
     }
-  }, [])
+  }, [refresh])
+
   useEffect(() => {
     document.title = 'OpenOps ' + pages.find(([k]) => k === page)[1] + ' · TeamChat'
   }, [page])
+
+  const ctx = {
+    s,
+    setS,
+    go,
+    show,
+    close,
+    actAs,
+    ask,
+    toast,
+    refresh,
+    runAction,
+    backendOnline,
+    apiError,
+    drafts: drafts.current,
+  }
+
+  if (loading && !s.modules.length) {
+    return (
+      <div className="wrap" style={{ padding: '80px 24px', textAlign: 'center', color: 'var(--muted)' }}>
+        <LoaderCircle size={28} style={{ animation: 'spin 1s linear infinite' }} />
+        <p style={{ marginTop: 12 }}>正在连接 TeamChat Python 后端…</p>
+      </div>
+    )
+  }
+
   return (
-    <AppContext.Provider value={{ s, setS, go, show, close, actAs, ask, toast, drafts: drafts.current }}>
+    <AppContext.Provider value={ctx}>
       <Header page={page} />
-      {storageError && <div className="note">浏览器存储受限，当前更改仅在此页面保留，请勿刷新。</div>}
+      {!backendOnline && (
+        <div className="wrap" style={{ marginTop: 12 }}>
+          <div className="note" style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'space-between' }}>
+            <span className="row tight">
+              <WifiOff size={16} />
+              后端服务连接失败：{apiError}
+            </span>
+            <button className="btn secondary" onClick={() => refresh()}>
+              重试连接
+            </button>
+          </div>
+        </div>
+      )}
       <main className={cx('wrap', page === 'home' ? 'home' : 'page')}>
         {page === 'home' ? (
           <Home />
@@ -387,12 +575,12 @@ function App({ initial }) {
           <Ranking />
         )}
       </main>
-      {dialog && <Modal key={dialog.type + dialog.id} {...dialog} />}
+      {dialog && <Modal key={dialog.type + (dialog.id || '')} {...dialog} />}
       <footer className="wrap app-foot">
         <span>TeamChat · OpenOps</span>
         <button onClick={() => show('guide')}>体验指南</button>
         <button onClick={() => show('roles')}>切换演示身份</button>
-        <span>本地原型 · 示例数据</span>
+        <span>{backendOnline ? '已连接 Python 后端' : '后端离线'}</span>
       </footer>
       {message && (
         <div className="toast" role="status">
@@ -403,13 +591,5 @@ function App({ initial }) {
     </AppContext.Provider>
   )
 }
-readDemo().then((saved) => {
-  const initial = saved?.tickets
-    ? escalate({
-        ...saved,
-        developer: saved.developer && !isAdmin(saved.developer) ? saved.developer : defaultDeveloper,
-        groups: saved.groups?.length ? saved.groups : initialGroups,
-      })
-    : exampleState()
-  createRoot(document.getElementById('root')).render(<App initial={initial} />)
-})
+
+createRoot(document.getElementById('root')).render(<App />)

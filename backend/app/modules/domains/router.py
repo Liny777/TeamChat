@@ -21,6 +21,8 @@ class CreateDomainRequest(BaseModel):
     owner_id: str
     backup_id: str
     description: str = ""
+    count: int | None = Field(default=None, ge=0, le=999)
+    layer: int | None = Field(default=None, ge=0, le=2)
 
 
 class UpdateModuleRequest(BaseModel):
@@ -28,6 +30,7 @@ class UpdateModuleRequest(BaseModel):
     owner_id: str | None = None
     backup_id: str | None = None
     description: str | None = None
+    count: int | None = Field(default=None, ge=0, le=999)
     repo_mapping: list[str] | None = None
 
 
@@ -60,6 +63,8 @@ async def admin_create_domain(
         owner_ref=payload.owner_id,
         backup_ref=payload.backup_id,
         description=payload.description,
+        count=payload.count,
+        layer=payload.layer,
     )
 
 
@@ -77,6 +82,7 @@ async def admin_update_module(
         owner_ref=payload.owner_id,
         backup_ref=payload.backup_id,
         description=payload.description,
+        count=payload.count,
         repo_mapping=payload.repo_mapping,
     )
 

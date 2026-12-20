@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
@@ -55,6 +55,27 @@ def create_app() -> FastAPI:
             "ai_circuit": ai_service.circuit_breaker.status(),
             "sandbox": ai_service.query_sandbox_stub(),
         }
+
+    @app.post("/api/demo/reset", tags=["system"])
+    async def demo_reset() -> dict:
+        if not settings.allow_demo_auth:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅演示/开发环境允许重置数据",
+            )
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+        storage_root = settings.storage_dir.resolve()
+        if storage_root.exists():
+            for child in storage_root.iterdir():
+                if child.is_file():
+                    child.unlink(missing_ok=True)
+        ai_service.circuit_breaker.reset()
+        async with session_scope() as db:
+            await seed_database(db)
+        return {"status": "ok", "message": "演示数据已重置"}
 
     app.include_router(auth_router)
     app.include_router(domains_router)

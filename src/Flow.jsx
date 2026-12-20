@@ -26,11 +26,19 @@ export function flowStatus(q, m) {
     )
   if (q.transfer) return '正在交接，新同事确认前仍由 ' + q.handler + ' 负责。'
   if (q.status === '处理中') return q.handler + ' 已接单，正在排查。你可以在原会话补充信息。'
-  const due = clock(q.assignedAt + 1800000)
-  if (q.finalEscalation || (q.handler === leader && q.escalated))
-    return '已升级给 ' + q.handler + ' 协调处理，值班同事会持续跟进。'
+  const due = clock(q.dueAt || q.assignedAt + 1800000)
+  if (q.receiverRole === 'admin_triage' || q.routingSource === 'fallback_manual')
+    return q.isOverdueWaiting
+      ? 'AI 降级手工分派已超时，等待管理员手工分派给对应责任田。'
+      : 'AI 当前不可用，已 0 秒进入待管理员手工分派队列（由 ' + q.handler + ' 跟进）。'
+  if (q.finalEscalation || q.receiverRole === 'escalation_final' || (q.handler === leader && q.escalated))
+    return q.isOverdueWaiting
+      ? '已到达最终负责人 ' + q.handler + '，已突出提醒等待手工协调改派。'
+      : '已升级给 ' + q.handler + ' 协调处理，值班同事会持续跟进。'
+  if (q.isOverdueWaiting)
+    return '已超过截止时间（' + due + '），等待后台调度升级' + (q.nextStation ? '（下一站：' + q.nextStation + '）' : '。')
   if (!m) return '模块尚未明确，由 ' + q.handler + ' 先接手。若 ' + due + ' 前未接单，将升级给团队负责人。'
-  if (q.handler === m.backup)
+  if (q.receiverRole === 'backup' || q.handler === m.backup)
     return '已送达第二责任人 ' + m.backup + '。若 ' + due + ' 前未接单，将升级给团队负责人。'
   return '已送达第一责任人 ' + q.handler + '。若 ' + due + ' 前未接单，将自动转给 ' + m.backup + '。'
 }

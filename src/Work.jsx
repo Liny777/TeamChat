@@ -11,19 +11,20 @@ import {
   Send,
   Users,
   UserPlus,
+  AlertTriangle,
+  ShieldCheck,
 } from 'lucide-react'
 import { staff, leader, visitor, domain } from './data.js'
 import {
   getModule,
   open,
-  isLate,
+  canAdmin,
   canReadDraft,
   canHandle,
   workFor,
   load,
-  replaceTicket,
-  respond,
 } from './model.js'
+import * as api from './api.js'
 import {
   useApp,
   Person,
@@ -42,13 +43,19 @@ import { Thread } from './Thread.jsx'
 import './work.css'
 
 const stages = ['全部', '待接单', '处理中', '待确认', '已解决']
-const urgent = (q) => open(q) && (q.escalated || isLate(q))
+const urgent = (q) => open(q) && (q.escalated || q.isOverdueWaiting || q.receiverRole === 'admin_triage')
+const isTriage = (q) =>
+  q.status === '待接单' && (q.receiverRole === 'admin_triage' || q.routingSource === 'fallback_manual')
 
 export function Work({ id }) {
-  const { s, go } = useApp()
+  const { s, go, refresh, runAction } = useApp()
   const [stage, setStage] = useState('全部')
   const [filter, setFilter] = useState('')
   const [query, setQuery] = useState('')
+  const [selectedIds, setSelectedIds] = useState([])
+  const [batchModule, setBatchModule] = useState('')
+  const [busy, setBusy] = useState(false)
+
   const tickets = s.tickets.filter((q) => workFor(s, q))
   const current = tickets.find((q) => q.id === id)
   if (s.actor === visitor || (id && !current))
@@ -74,7 +81,50 @@ export function Work({ id }) {
     )
   if (current) return <Detail key={id + s.actor} q={current} />
 
-  const team = s.actor === leader
+  const team = s.actor === leader || canAdmin(s)
+  const admin = canAdmin(s)
+  const aiDegradeMode = s.settings?.ai_degrade_mode || 'auto'
+  const circuitOpen = Boolean(s.health?.ai_circuit?.open)
+  const triageTickets = s.tickets.filter(isTriage)
+
+  async function toggleAiDegrade() {
+    if (busy) return
+    setBusy(true)
+    const nextMode = aiDegradeMode === 'force_manual' ? 'auto' : 'force_manual'
+    try {
+      await runAction(async () => {
+        await api.updateSettings(s.actor, { ai_degrade_mode: nextMode })
+        await refresh(s.actor)
+      }, nextMode === 'force_manual' ? '已开启强制手工分派（不追溯在途工单）' : '已恢复 AI 自动分类模式')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function runBatchAssign() {
+    const ids = selectedIds.filter((tid) => triageTickets.some((t) => t.id === tid))
+    if (!ids.length || !batchModule || busy) return
+    setBusy(true)
+    try {
+      await runAction(async () => {
+        const res = await api.batchAssignTickets(s.actor, {
+          ticket_ids: ids,
+          module_id: batchModule,
+          note: '管理员工作台批量手工分派',
+        })
+        setSelectedIds([])
+        await refresh(s.actor)
+        return res
+      }, (res) => `已批量分派 ${res.updated?.length || 0} 条工单` + (res.skipped?.length ? `，跳过 ${res.skipped.length} 条` : ''))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleSelect = (tid) => {
+    setSelectedIds((prev) => (prev.includes(tid) ? prev.filter((x) => x !== tid) : [...prev, tid]))
+  }
+
   const filtered = tickets.filter((q) => {
     const included =
       !filter ||
@@ -82,11 +132,13 @@ export function Work({ id }) {
         ? q.handler === s.actor || q.transfer?.to === s.actor
         : filter === 'urgent'
           ? urgent(q)
-          : filter === 'unknown'
-            ? !q.moduleId
-            : filter.startsWith('R')
-              ? filter === q.moduleId
-              : q.handler === filter)
+          : filter === 'triage'
+            ? isTriage(q)
+            : filter === 'unknown'
+              ? !q.moduleId
+              : filter.startsWith('R')
+                ? filter === q.moduleId
+                : q.handler === filter)
     return (
       included &&
       [q.title, q.id, q.author, q.handler, getModule(s, q.moduleId)?.title]
@@ -119,6 +171,89 @@ export function Work({ id }) {
           今日值班 <Person name={s.duty} />
         </div>
       </div>
+
+      {admin && (
+        <section className="surface work-admin-bar">
+          <div className="spread work-wrap">
+            <div className="row tight">
+              <ShieldCheck size={17} />
+              <b>AI 降级控制</b>
+              <span className={aiDegradeMode === 'force_manual' || circuitOpen ? 'status orange' : 'status green'}>
+                {aiDegradeMode === 'force_manual'
+                  ? '强制手工分派'
+                  : circuitOpen
+                    ? '熔断保护中 (60s)'
+                    : '自动分类正常'}
+              </span>
+              <span className="muted">开启后，未指定模块的新问题 0 秒进入待管理员手工分派队列</span>
+            </div>
+            <button
+              className="btn secondary"
+              disabled={busy}
+              onClick={toggleAiDegrade}
+            >
+              {aiDegradeMode === 'force_manual' ? '恢复 AI 自动分类' : '开启强制手工分派'}
+            </button>
+          </div>
+
+          {triageTickets.length > 0 && (
+            <div className="work-triage-box">
+              <div className="spread work-wrap">
+                <div className="row tight">
+                  <AlertTriangle size={16} />
+                  <b>待管理员手工分派（{triageTickets.length}）</b>
+                </div>
+                <div className="row tight work-wrap">
+                  <Select
+                    value={batchModule}
+                    aria-label="批量分派目标责任田"
+                    onChange={(e) => setBatchModule(e.target.value)}
+                  >
+                    <option value="">选择目标责任田</option>
+                    {s.modules.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id} · {m.title}（{m.owner}）
+                      </option>
+                    ))}
+                  </Select>
+                  <button
+                    className="btn"
+                    disabled={busy || !batchModule || !selectedIds.some((tid) => triageTickets.some((t) => t.id === tid))}
+                    onClick={runBatchAssign}
+                  >
+                    批量分派（{selectedIds.filter((tid) => triageTickets.some((t) => t.id === tid)).length}）
+                  </button>
+                </div>
+              </div>
+              <div className="work-triage-list">
+                {triageTickets.map((t) => (
+                  <label key={t.id} className="work-triage-item">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(t.id)}
+                      onChange={() => toggleSelect(t.id)}
+                    />
+                    <span className="work-triage-id">{t.id}</span>
+                    <span className="work-triage-title">{t.title}</span>
+                    <span className="muted">{t.author}</span>
+                    <button
+                      type="button"
+                      className="btn text"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        go('work', t.id)
+                      }}
+                    >
+                      详情
+                    </button>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       <div className={'work-grid' + (team ? '' : ' work-wide')}>
         <section className="surface work-list">
           <div className="work-controls">
@@ -133,6 +268,7 @@ export function Work({ id }) {
             >
               <option value="">全部范围</option>
               <option value="mine">分派给我</option>
+              {triageTickets.length > 0 && <option value="triage">AI 降级待分派</option>}
               <option value="unknown">待判断模块</option>
               <option value="urgent">超时与升级</option>
               <optgroup label="责任田">
@@ -169,7 +305,7 @@ export function Work({ id }) {
           {!!late && filter !== 'urgent' && (
             <button className="work-callout work-warning" onClick={() => reset('urgent')}>
               <AlarmClock size={16} />
-              {late} 个问题超时或已升级，查看进展
+              {late} 个问题超时、升级或待人工分派，查看进展
               <ChevronRight size={16} />
             </button>
           )}
@@ -187,9 +323,11 @@ export function Work({ id }) {
                 <span className="row">
                   <span>{q.id}</span>
                   <i style={{ background: domain(q.moduleId, s.groups)?.color || '#b9c3d1' }} />
-                  {getModule(s, q.moduleId)?.title || '待判断模块'}
+                  {getModule(s, q.moduleId)?.title ||
+                    (isTriage(q) ? '待管理员手工分派' : '待判断模块')}
                   {q.transfer && <b>待交接</b>}
-                  {urgent(q) && <b>需关注</b>}
+                  {q.isOverdueWaiting && !q.escalated && <b>待调度</b>}
+                  {urgent(q) && !q.isOverdueWaiting && <b>需关注</b>}
                 </span>
               </span>
               <Status q={q} />
@@ -228,7 +366,7 @@ export function Work({ id }) {
                   <i
                     style={{
                       width: (count / Math.max(3, counts[0].count)) * 100 + '%',
-                      background: count >= 3 ? '#f49c36' : 'var(--blue)',
+                      background: count >= (s.settings?.overload_threshold || 3) ? '#f49c36' : 'var(--blue)',
                     }}
                   />
                 </span>
@@ -243,7 +381,7 @@ export function Work({ id }) {
 }
 
 function Detail({ q }) {
-  const { s, go, setS, show, toast, actAs } = useApp()
+  const { s, go, show, actAs, refresh, runAction } = useApp()
   const [mode, setMode] = useState('answer')
   const [body, setBody] = useState('')
   const [images, setImages] = useState([])
@@ -252,36 +390,71 @@ function Detail({ q }) {
   const { actor } = s
   const m = getModule(s, q.moduleId)
   const mine = actor === q.handler
-  const coordinator = actor === leader || actor === q.duty
+  const coordinator = canAdmin(s) || actor === leader || actor === q.duty
   const manage = coordinator || mine
   const resolving = q.status === '处理中'
   const waiting = q.status === '待接单'
   const confirm = q.status === '待确认'
-  const draft = s.docs.find((d) => d.source === q.id)
+  const draft = s.docs.find((d) => d.source === q.id || (q.qaDraftId && d.id === q.qaDraftId))
   const canReply = resolving && canHandle(s, q) && actor !== q.author
-  const record = (patch, text) => {
-    setS(replaceTicket(s, { ...q, ...patch, log: [...q.log, { time: Date.now(), text }] }))
-    setPanel('')
-    toast(text)
+
+  async function accept() {
+    if (busy) return
+    setBusy(true)
+    try {
+      await runAction(async () => {
+        if (q.transfer && q.transfer.to === actor) {
+          await api.actTransfer(s.actor, q.id, q.transfer.id, 'accept', q.version)
+        } else {
+          await api.acceptTicket(s.actor, q.id, q.version)
+        }
+        await refresh(s.actor)
+      }, actor + (q.transfer?.to === actor ? ' 已确认接手' : ' 已接单'))
+    } finally {
+      setBusy(false)
+    }
   }
-  const accept = () =>
-    record(
-      { handler: actor, transfer: null, status: '处理中', helpers: q.helpers.filter((n) => n !== actor) },
-      actor + (q.transfer ? ' 已确认接手' : ' 已接单'),
-    )
-  const send = () => {
-    if (!canReply || !body.trim()) return
+
+  async function transferAction(action, msg) {
+    if (!q.transfer || busy) return
+    setBusy(true)
+    try {
+      await runAction(async () => {
+        await api.actTransfer(s.actor, q.id, q.transfer.id, action, q.version)
+        await refresh(s.actor)
+      }, msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function send() {
+    if (!canReply || !body.trim() || busy) return
+    setBusy(true)
     const answer = mode === 'answer'
-    const change = respond(s, q, body.trim(), answer, images)
-    setS(change)
-    setBody('')
-    setImages([])
-    toast(
-      mode === 'answer'
-        ? '已答复，等待提问者确认' + (change.ledger.length > s.ledger.length ? ' · 积分 +1' : '')
-        : '已发送追问',
-    )
+    const attachmentIds = images.map((img) => img.id).filter((x) => x && String(x).startsWith('att_'))
+    try {
+      await runAction(async () => {
+        const updated = await api.postMessage(s.actor, q.id, {
+          content: body.trim(),
+          is_human_answer: answer,
+          attachment_ids: attachmentIds,
+          expected_version: q.version,
+        })
+        setBody('')
+        setImages([])
+        await refresh(s.actor)
+        return updated
+      }, (updated) =>
+        answer
+          ? '已答复，等待提问者确认' + (updated?.pointsAwarded > 0 ? ` · 积分 +${updated.pointsAwarded}` : '')
+          : '已发送追问',
+      )
+    } finally {
+      setBusy(false)
+    }
   }
+
   const goChat =
     actor === q.author ? (
       <button className="btn secondary" onClick={() => go('chat', q.id)}>
@@ -303,7 +476,7 @@ function Detail({ q }) {
           <div className="work-top">
             <div className="row work-wrap">
               <Status q={q} />
-              {q.id}
+              {q.id} · v{q.version || 1}
               <span>·</span>
               {q.author} 提问<span>·</span>
               {when(q.time)}
@@ -317,13 +490,14 @@ function Detail({ q }) {
               <div className="row work-wrap">
                 {q.transfer.to === actor ? (
                   <>
-                    <button className="btn" onClick={accept}>
+                    <button className="btn" disabled={busy} onClick={accept}>
                       确认接手
                     </button>
                     <button
                       className="btn secondary"
+                      disabled={busy}
                       onClick={() =>
-                        record({ transfer: null }, actor + ' 暂未接手，仍由 ' + q.handler + ' 处理')
+                        transferAction('reject', actor + ' 暂未接手，仍由 ' + q.handler + ' 处理')
                       }
                     >
                       暂不接手
@@ -337,7 +511,8 @@ function Detail({ q }) {
                     {manage && (
                       <button
                         className="btn text"
-                        onClick={() => record({ transfer: null }, actor + ' 已撤回转交')}
+                        disabled={busy}
+                        onClick={() => transferAction('cancel', actor + ' 已撤回转交')}
                       >
                         撤回转交
                       </button>
@@ -373,7 +548,7 @@ function Detail({ q }) {
                   onChange={(e) => setBody(e.target.value)}
                 />
                 <div className="row work-wrap">
-                  <small>{mode === 'answer' ? '每人首次有效回答 +1 分' : '追问不计分，问题保持处理中'}</small>
+                  <small>{mode === 'answer' ? '每人首次有效回答 +1 分（仅处理中可正式答复）' : '追问不计分，问题保持处理中'}</small>
                   <AttachmentButton images={images} onChange={setImages} onBusy={setBusy} />
                   <button className="btn" disabled={busy || !body.trim()} onClick={send}>
                     <Send size={15} />
@@ -407,7 +582,7 @@ function Detail({ q }) {
                 ) : waiting && mine ? (
                   <>
                     <span>接单后即可回复用户</span>
-                    <button className="btn" onClick={accept}>
+                    <button className="btn" disabled={busy} onClick={accept}>
                       <Check size={16} />
                       接单并处理
                     </button>
@@ -431,14 +606,24 @@ function Detail({ q }) {
             {urgent(q) && (
               <p className="work-warning work-alert">
                 <AlarmClock size={16} />
-                {q.escalated ? '超时已升级，请跟进' : '已超过 30 分钟未接单'}
+                {isTriage(q)
+                  ? 'AI 降级，等待管理员手工分派'
+                  : q.isOverdueWaiting
+                    ? '已超过截止时间，等待后台调度'
+                    : '超时已升级，请跟进'}
               </p>
             )}
             <div className="row work-module">
               {m && <DomainIcon group={domain(m.id, s.groups)} size={34} />}
               <div>
-                <b>{m?.title || '待判断模块'}</b>
-                <div className="work-caption">{m ? domain(m.id, s.groups).title : '由值班人员先行受理'}</div>
+                <b>{m?.title || (isTriage(q) ? '待管理员手工分派' : '待判断模块')}</b>
+                <div className="work-caption">
+                  {m
+                    ? domain(m.id, s.groups)?.title
+                    : isTriage(q)
+                      ? 'AI 不可用，请管理员指定责任田'
+                      : '由值班人员先行受理'}
+                </div>
               </div>
             </div>
             <div className="work-facts">
@@ -446,6 +631,12 @@ function Detail({ q }) {
               <Person name={q.handler} />
               <span>值班跟进</span>
               <Person name={q.duty} />
+              {q.nextStation && waiting && (
+                <>
+                  <span>下一站</span>
+                  <span>{q.nextStation}</span>
+                </>
+              )}
               {m && (
                 <>
                   <span>主责 / 备份</span>
@@ -511,7 +702,7 @@ function Detail({ q }) {
             </h3>
             <div className="work-history">
               {[...q.log].reverse().map((item, i) => (
-                <div key={i}>
+                <div key={item.id || i}>
                   {item.text}
                   <small>{when(item.time)}</small>
                 </div>
@@ -527,51 +718,58 @@ function Detail({ q }) {
           </section>
         </aside>
       </div>
-      {panel && <Assignment q={q} kind={panel} close={() => setPanel('')} record={record} />}
+      {panel && <Assignment q={q} kind={panel} close={() => setPanel('')} />}
     </>
   )
 }
 
-function Assignment({ q, kind, close, record }) {
-  const { s } = useApp()
+function Assignment({ q, kind, close }) {
+  const { s, refresh, runAction } = useApp()
   const [moduleId, setModuleId] = useState(q.moduleId || '')
   const m = getModule(s, moduleId)
   const [target, setTarget] = useState('')
   const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
   const help = kind === 'help',
     transfer = kind === 'transfer',
     backup = kind === 'backup'
   const title = { assign: '指定责任田', backup: '交给备份', help: '邀请协查', transfer: '转交问题' }[kind]
-  const person = backup ? m.backup : m?.owner
+  const person = backup ? m?.backup : m?.owner
   const candidates = staff.filter(
     (p) => p.name !== q.handler && p.name !== q.author && !(help && q.helpers.includes(p.name)),
   )
-  const valid = help ? target : transfer ? target && note.trim() : person && person !== q.author
-  const submit = () => {
-    if (!valid) return
-    if (help)
-      record(
-        { helpers: [...q.helpers, target] },
-        s.actor + ' 邀请 ' + target + ' 协查' + (note.trim() ? ' · ' + note.trim() : ''),
-      )
-    else if (transfer)
-      record(
-        { transfer: { to: target, reason: note.trim() } },
-        s.actor + ' 发起转交给 ' + target + ' · ' + note.trim(),
-      )
-    else
-      record(
-        {
-          moduleId,
-          handler: person,
-          status: '待接单',
-          assignedAt: Date.now(),
-          escalated: false,
-          finalEscalation: false,
-        },
-        s.actor + ' 将问题分派至 ' + m.title + '，由' + (backup ? '备份' : '主责') + ' ' + person + ' 处理',
-      )
+  const valid = help ? target : transfer ? target && note.trim() : backup ? m?.backup && m.backup !== q.author : moduleId && person && person !== q.author
+
+  async function submit() {
+    if (!valid || busy) return
+    setBusy(true)
+    try {
+      await runAction(async () => {
+        if (help) {
+          await api.addHelper(s.actor, q.id, target)
+        } else if (transfer) {
+          await api.createTransfer(s.actor, q.id, {
+            to_user_id: target,
+            note: note.trim(),
+            expected_version: q.version,
+          })
+        } else if (backup) {
+          await api.handoffBackup(s.actor, q.id, q.version)
+        } else {
+          await api.assignTicket(s.actor, q.id, {
+            module_id: moduleId,
+            note: note.trim(),
+            expected_version: q.version,
+          })
+        }
+        await refresh(s.actor)
+        close()
+      }, help ? `已邀请 ${target} 协查` : transfer ? `已发起转交给 ${target}` : backup ? '已交给模块备份' : `已分派至 ${m?.title}`)
+    } finally {
+      setBusy(false)
+    }
   }
+
   return (
     <Panel
       center
@@ -582,7 +780,7 @@ function Assignment({ q, kind, close, record }) {
           <button className="btn secondary" onClick={close}>
             取消
           </button>
-          <button className="btn" disabled={!valid} onClick={submit}>
+          <button className="btn" disabled={busy || !valid} onClick={submit}>
             {help ? '发送邀请' : transfer ? '发起转交' : '确认分派'}
           </button>
         </>
@@ -631,7 +829,7 @@ function Assignment({ q, kind, close, record }) {
               </div>
             )}
             {person === q.author && <p>处理人不能是提问者，请选择其他同事。</p>}
-            <p>分派后仍由 {q.duty} 跟进用户，30 分钟无人接单将触发升级。</p>
+            <p>分派后仍由 {q.duty} 跟进用户，{s.settings?.escalate_minutes || 30} 分钟无人接单将触发升级。</p>
           </>
         )}
       </div>

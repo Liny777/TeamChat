@@ -202,3 +202,32 @@ async def test_outbox_skips_stale_round_events(
     assert ev_r1.status == "skipped"
     assert ev_r1.id in out["skipped"]
     assert (tid, 1, "ticket_assigned") not in delivered
+
+
+@pytest.mark.asyncio
+async def test_list_tickets_include_details_and_demo_reset(client: AsyncClient):
+    r_create = await client.post(
+        "/api/tickets",
+        json={"title": "详情列表与重置测试", "module_id": "R6.1"},
+        headers={"X-Demo-User": "u_fang", "Idempotency-Key": "inc-det-001"},
+    )
+    assert r_create.status_code == 201
+    tid = r_create.json()["id"]
+
+    listing = await client.get(
+        "/api/tickets?include_details=true",
+        headers={"X-Demo-User": "u_lin"},
+    )
+    assert listing.status_code == 200
+    item = next(t for t in listing.json()["items"] if t["id"] == tid)
+    assert isinstance(item["messages"], list) and len(item["messages"]) >= 1
+    assert isinstance(item["logs"], list) and len(item["logs"]) >= 1
+
+    reset = await client.post("/api/demo/reset")
+    assert reset.status_code == 200
+    assert reset.json()["status"] == "ok"
+
+    after = await client.get("/api/tickets", headers={"X-Demo-User": "u_lin"})
+    assert after.status_code == 200
+    assert all(t["id"] != tid for t in after.json()["items"])
+    assert len(after.json()["items"]) == 6

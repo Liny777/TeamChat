@@ -7,29 +7,29 @@ import {
   Headphones,
   History,
   CircleCheck,
-  BookOpen,
   SquareTerminal,
-  MessageSquare,
   UserRoundCheck,
   Bot,
   ChevronRight,
-  CircleHelp,
+  AlertTriangle,
 } from 'lucide-react'
 import { useApp, Status, Spark, Person, Panel, cx, SwitchTo, Select, Choice, when } from './ui.jsx'
-import { replaceTicket, dispatch, getModule, resolve, canReadDraft } from './model.js'
+import { getModule, canReadDraft } from './model.js'
 import { domain, leader } from './data.js'
+import * as api from './api.js'
 import { AttachmentButton, AttachmentStrip } from './Attachments.jsx'
 import { flowStatus } from './Flow.jsx'
 import { Thread } from './Thread.jsx'
 
 const examples = [
   '如何把 Agent 分享给团队成员？',
-  'Agent 一直运行没有输出',
+  'Agent 调用工具后没有继续执行',
   '桌面客户端启动失败怎么办？',
   '如何查看模型的 Token 用量？',
 ]
+
 export function Chat({ id, moduleId }) {
-  const { s, setS, ask, go, show, toast, actAs, drafts } = useApp()
+  const { s, ask, go, show, toast, actAs, drafts, refresh, runAction } = useApp()
   const mine = s.tickets.filter((q) => q.author === s.actor)
   const q = mine.find((ticket) => ticket.id === id)
   const draftKey = s.actor + ':' + (id || 'new')
@@ -46,61 +46,86 @@ export function Chat({ id, moduleId }) {
   const human = !!q?.handler
   const done = q?.status === '已解决'
   const confirm = q?.status === '待确认'
-  // 仅在当前标签页保留草稿，查看处理流程再返回时不丢失截图。
+
   useEffect(() => {
     if (!done && (text || images.length)) drafts.set(draftKey, { text, images, route, sandbox, manual })
     else drafts.delete(draftKey)
   }, [drafts, draftKey, text, images, route, sandbox, manual, done])
-  const draft = q && s.docs.find((d) => d.source === id)
+
+  const draft = q && s.docs.find((d) => d.source === id || (q.qaDraftId && d.id === q.qaDraftId))
   const current = getModule(s, q?.moduleId)
-  const title = current ? domain(current.id, s.groups).title + ' / ' + current.title : '值班队列 · 模块待判断'
+  const title = current
+    ? domain(current.id, s.groups)?.title + ' / ' + current.title
+    : q?.routingSource === 'fallback_manual' || q?.receiverRole === 'admin_triage'
+      ? '待管理员手工分派（AI 降级兜底）'
+      : '值班队列 · 模块待判断'
+
   useEffect(() => {
     if (q && scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight
   }, [id, q?.messages.length, human, done])
-  function send(value) {
+
+  async function send(value) {
     const txt = value.trim() || (images.length ? '请帮我看一下截图中的问题' : '')
     if (busy || !txt || done) return
+    setBusy(true)
     drafts.delete(draftKey)
-    if (human) {
-      setS(
-        replaceTicket(s, {
-          ...q,
-          messages: [...q.messages, { by: s.actor, time: Date.now(), text: txt, images }],
-          status: confirm ? '处理中' : q.status,
-        }),
-      )
-    } else ask(txt, { manual, moduleId: route, sandbox, images }, q)
-    setImages([])
-    input('')
+    const attachmentIds = images.map((img) => img.id).filter((x) => x && String(x).startsWith('att_'))
+    try {
+      if (q) {
+        await runAction(async () => {
+          await api.postMessage(s.actor, q.id, {
+            content: txt,
+            is_human_answer: false,
+            attachment_ids: attachmentIds,
+          })
+          await refresh(s.actor)
+        }, '补充说明已发送')
+      } else {
+        await ask(txt, { manual, moduleId: route, sandbox, images })
+      }
+      setImages([])
+      input('')
+    } finally {
+      setBusy(false)
+    }
   }
-  function handoff() {
-    const ticket = dispatch(s, { ...q, messages: [...q.messages] })
-    if (text.trim() || images.length)
-      ticket.messages.push({ by: s.actor, time: Date.now(), images, text: text.trim() || '补充截图' })
-    setImages([])
-    setS(replaceTicket(s, ticket))
-    input('')
-    toast('已转给 ' + ticket.handler + '，对话记录已保留')
+
+  async function confirmSolved() {
+    if (!q || busy) return
+    setBusy(true)
+    try {
+      await runAction(async () => {
+        await api.resolveTicket(s.actor, q.id, q.version)
+        await refresh(s.actor)
+      }, '已确认解决，后端已自动生成脱敏问答草稿（不含原图）')
+    } finally {
+      setBusy(false)
+    }
   }
-  function confirmSolved() {
-    setS(resolve(s, q))
-    toast(human ? '已解决，问答草稿待审核' : '感谢反馈，已标记为解决')
+
+  async function ongoing() {
+    if (!q || busy) return
+    setBusy(true)
+    try {
+      await runAction(async () => {
+        await api.reopenTicket(
+          s.actor,
+          q.id,
+          text.trim() || '问题还没有解决，请帮我继续排查。',
+          q.version,
+        )
+        await refresh(s.actor)
+      }, '已反馈仍未解决，工单已退回处理中')
+      setImages([])
+      input('')
+      field.current?.focus()
+    } finally {
+      setBusy(false)
+    }
   }
-  function ongoing() {
-    setS(
-      replaceTicket(s, {
-        ...q,
-        status: '处理中',
-        messages: [
-          ...q.messages,
-          { by: s.actor, time: Date.now(), images, text: text.trim() || '问题还没有解决，请帮我继续排查。' },
-        ],
-      }),
-    )
-    setImages([])
-    input('')
-    field.current?.focus()
-  }
+
+  const aiDegradedMode = s.settings?.ai_degrade_mode === 'force_manual' || s.health?.ai_circuit?.open
+
   const historyList = (
     <>
       <button
@@ -169,6 +194,16 @@ export function Chat({ id, moduleId }) {
           </button>
         </div>
         <div className="transcript" ref={scrollArea}>
+          {aiDegradedMode && !q && (
+            <div className="note" style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AlertTriangle size={16} />
+              <span>
+                {s.settings?.ai_degrade_mode === 'force_manual'
+                  ? '管理员已开启「强制手工分派」，未指定模块的问题将直接进入管理员手工分派队列。'
+                  : 'AI 模型熔断保护中（60s），未指定模块的问题将 0 秒降级为待管理员手工分派。'}
+              </span>
+            </div>
+          )}
           {!q ? (
             <section className="welcome">
               <div className="welcome-logo">
@@ -177,8 +212,8 @@ export function Chat({ id, moduleId }) {
               <h1>{chosen ? '向「' + chosen.title + '」提问' : '今天想了解 OpenOps 的什么？'}</h1>
               <p>
                 {manual
-                  ? '提交后将分配给模块同事，无法判断的问题由值班人跟进。'
-                  : 'AI 优先参考已发布的问答与手册，缺少依据时会转交人工。'}
+                  ? '提交后将由后端按责任田与负载分派给对应同事，无法判断的问题由值班人跟进。'
+                  : 'AI 优先检索已发布的公开问答与 Wiki 手册，并同步建单分派给责任同事。'}
               </p>
               {chosen ? (
                 <div className="module-summary">
@@ -191,7 +226,7 @@ export function Chat({ id, moduleId }) {
               ) : (
                 <div className="examples">
                   {examples.map((str) => (
-                    <button key={str} className="spread" onClick={() => send(str)}>
+                    <button key={str} className="spread" disabled={busy} onClick={() => send(str)}>
                       {str}
                       <ArrowRight size={16} />
                     </button>
@@ -208,27 +243,28 @@ export function Chat({ id, moduleId }) {
                     {human ? <UserRoundCheck size={17} /> : <Bot size={17} />}
                     {title}
                   </b>
-                  <span>{q.id}</span>
+                  <span>
+                    {q.id} · v{q.version || 1}
+                  </span>
                 </div>
-                {human ? (
-                  <div className="spread assignment-line">
-                    <div className="row">
-                      处理人 <Person name={q.handler} size={22} />
-                      　值班跟进 {q.duty}
-                    </div>
-                    {!done && !confirm && (
-                      <SwitchTo name={q.handler} page="work" id={q.id}>
-                        模拟 {q.handler} 处理
-                      </SwitchTo>
+                <div className="spread assignment-line">
+                  <div className="row">
+                    处理人 <Person name={q.handler} size={22} />
+                    　值班跟进 {q.duty}
+                    {q.nextStation && q.status === '待接单' && (
+                      <span className="muted"> · 下一站：{q.nextStation}</span>
                     )}
                   </div>
-                ) : (
-                  <p>{q.reason}</p>
-                )}
-                {human && !done && <p className="dispatch-summary">{flowStatus(q, current)}</p>}
-                {done && human && draft && !draft.published && (
+                  {!done && !confirm && (
+                    <SwitchTo name={q.handler} page="work" id={q.id}>
+                      模拟 {q.handler} 处理
+                    </SwitchTo>
+                  )}
+                </div>
+                {!done && <p className="dispatch-summary">{flowStatus(q, current)}</p>}
+                {done && draft && !draft.published && (
                   <div className="spread assignment-line">
-                    <span>人工问答已生成草稿，仅审核发布后供 AI 使用。</span>
+                    <span>人工问答已生成脱敏草稿（不含原图），审核发布后供 AI 使用。</span>
                     {canReadDraft(s, draft) ? (
                       <button className="btn text" onClick={() => show('editDoc', { id: draft.id })}>
                         审核问答
@@ -252,15 +288,15 @@ export function Chat({ id, moduleId }) {
                   </button>
                 )}
               </div>
-              {!done && (!human || confirm) && (
+              {!done && confirm && (
                 <div className="row response-actions">
-                  <button className="btn secondary" onClick={confirmSolved}>
+                  <button className="btn secondary" disabled={busy} onClick={confirmSolved}>
                     <CircleCheck size={16} />
                     确认解决
                   </button>
-                  <button className="btn secondary" disabled={busy} onClick={human ? ongoing : handoff}>
+                  <button className="btn secondary" disabled={busy} onClick={ongoing}>
                     <Headphones size={16} />
-                    {human ? '仍未解决' : '转人工处理'}
+                    仍未解决
                   </button>
                 </div>
               )}
@@ -286,11 +322,9 @@ export function Chat({ id, moduleId }) {
                 ref={field}
                 aria-label="问题内容"
                 placeholder={
-                  human
+                  q
                     ? '补充现象、时间或已尝试的步骤…'
-                    : q
-                      ? '继续提问…'
-                      : '描述你的问题，例如「Agent 一直运行没有输出」'
+                    : '描述你的问题，例如「DSH 桌面客户端启动失败」'
                 }
                 maxLength={1800}
                 value={text}
@@ -324,18 +358,18 @@ export function Chat({ id, moduleId }) {
                     ))}
                   </Select>
                 )}
-                {!human && !manual && (
+                {!q && !manual && (
                   <button
                     className="row code-toggle"
                     aria-pressed={sandbox}
                     onClick={() => code(!sandbox)}
-                    title="无知识命中时参考示例代码"
+                    title="沙箱 RPC 占位（Phase 3 接入）"
                   >
                     <SquareTerminal size={16} />
                     代码沙箱{sandbox ? '已开' : '已关'}
                   </button>
                 )}
-                {human && <span className="muted">消息将发送给 {q.handler}</span>}
+                {q && <span className="muted">消息将发送给 {q.handler}</span>}
                 <AttachmentButton images={images} onChange={setImages} onBusy={setBusy} />
                 <button
                   className="btn send"
@@ -347,7 +381,7 @@ export function Chat({ id, moduleId }) {
                 </button>
               </div>
             </div>
-            <p>可粘贴截图，仅在原会话中展示。AI 根据文字与示例资料作答，请勿填写敏感信息。</p>
+            <p>可粘贴或上传截图（PNG/JPEG/WebP，单张 ≤8 MB，最多 3 张），原图仅授权人员可见，不进入草稿或 AI 检索。</p>
           </div>
         )}
       </section>

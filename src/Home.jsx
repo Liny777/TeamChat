@@ -13,17 +13,19 @@ import {
   PanelsTopLeft,
   Cpu,
   Database,
-  ChevronsDown,
   Plus,
   Link2,
   ExternalLink,
 } from 'lucide-react'
 import { groups, domain, staff, visitor } from './data.js'
 import { useApp, DomainIcon, Spark, Person, SearchBox, Choice, Empty, Panel, Select } from './ui.jsx'
-import { canAdmin, canManage, updateModule, addResponsibility, normalized } from './model.js'
+import { canAdmin, canManage, normalized } from './model.js'
+import * as api from './api.js'
 import { AttachmentButton, AttachmentStrip } from './Attachments.jsx'
 import hero from './hero.svg'
+
 const layerNames = ['产品与应用', 'Agent 核心能力', '基础设施与质量']
+
 export function Home() {
   const { s, show, ask, go } = useApp()
   const dev = s.actor !== visitor
@@ -84,9 +86,17 @@ export function Home() {
             <>
               <form
                 className="hero-input"
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault()
-                  if (!busy) ask(text, { images })
+                  if (busy) return
+                  setBusy(true)
+                  try {
+                    await ask(text, { images })
+                    setText('')
+                    setImages([])
+                  } finally {
+                    setBusy(false)
+                  }
                 }}
               >
                 <Spark size={25} />
@@ -195,6 +205,7 @@ export function Home() {
     </>
   )
 }
+
 export function DomainPanel({ id }) {
   const { s, show, go, close } = useApp()
   const allGroups = s.groups || groups
@@ -203,6 +214,13 @@ export function DomainPanel({ id }) {
   const [current, choose] = useState(id)
   const selected = modules.find((m) => m.id === current) || modules[0]
   const docs = s.docs.filter((d) => d.moduleId === selected?.id && d.published && d.type === '手册')
+  if (!group || !selected) {
+    return (
+      <Panel title="责任田" close={close}>
+        <Empty>未找到该责任田</Empty>
+      </Panel>
+    )
+  }
   return (
     <Panel
       title={group.title}
@@ -311,11 +329,17 @@ export function DomainPanel({ id }) {
     </Panel>
   )
 }
+
 export function Settings({ id }) {
-  const { s, setS, show, toast } = useApp()
-  const [m, edit] = useState(s.modules.find((m) => m.id === id))
+  const { s, show, refresh, runAction } = useApp()
+  const [m, edit] = useState(s.modules.find((x) => x.id === id))
   const [duty, changeDuty] = useState(s.duty)
+  const [escalateMinutes, setEscalateMinutes] = useState(String(s.settings?.escalate_minutes ?? 30))
+  const [overloadThreshold, setOverloadThreshold] = useState(String(s.settings?.overload_threshold ?? 3))
+  const [aiMode, setAiMode] = useState(s.settings?.ai_degrade_mode || 'auto')
+  const [saving, setSaving] = useState(false)
   const back = () => show('domain', { id })
+
   if (!canAdmin(s)) {
     return (
       <Panel close={back} title="无权限" footer={<button className="btn secondary" onClick={back}>返回</button>}>
@@ -323,24 +347,45 @@ export function Settings({ id }) {
       </Panel>
     )
   }
-  const invalid = !m.title.trim() || !m.description.trim() || m.owner === m.backup
-  function save() {
-    if (invalid) return
-    setS(updateModule(s, id, m, duty))
-    back()
-    toast('已更新，新分工将用于后续问题')
+  const invalid = !m?.title.trim() || !m?.description.trim() || m?.owner === m?.backup
+
+  async function save() {
+    if (invalid || saving) return
+    setSaving(true)
+    try {
+      await runAction(async () => {
+        await api.updateModule(s.actor, id, {
+          title: m.title.trim(),
+          description: m.description.trim(),
+          count: Math.max(0, Number(m.count) || 0),
+          owner_id: m.owner,
+          backup_id: m.backup,
+        })
+        await api.updateSettings(s.actor, {
+          duty_user_id: duty,
+          escalate_minutes: Math.max(1, Number(escalateMinutes) || 30),
+          overload_threshold: Math.max(1, Number(overloadThreshold) || 3),
+          ai_degrade_mode: aiMode,
+        })
+        await refresh(s.actor)
+        back()
+      }, '已更新，新分工与配置不追溯在途工单')
+    } finally {
+      setSaving(false)
+    }
   }
+
   return (
     <Panel
       close={back}
-      title="编辑责任田"
+      title="编辑责任田与系统策略"
       subtitle={m.id + ' · ' + m.title}
       footer={
         <>
           <button className="btn secondary" onClick={back}>
             取消
           </button>
-          <button className="btn" disabled={invalid} onClick={save}>
+          <button className="btn" disabled={saving || invalid} onClick={save}>
             保存修改
           </button>
         </>
@@ -368,7 +413,7 @@ export function Settings({ id }) {
         <label className="field">
           功能说明
           <textarea
-            rows="4"
+            rows="3"
             maxLength={300}
             value={m.description}
             onChange={(e) => edit({ ...m, description: e.target.value })}
@@ -395,16 +440,44 @@ export function Settings({ id }) {
             </Select>
           </label>
         ))}
+        <label className="field">
+          超时自动升级阈值（分钟）
+          <input
+            type="number"
+            min="1"
+            max="1440"
+            value={escalateMinutes}
+            onChange={(e) => setEscalateMinutes(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          主责负载分流阈值（在手单数）
+          <input
+            type="number"
+            min="1"
+            max="50"
+            value={overloadThreshold}
+            onChange={(e) => setOverloadThreshold(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          AI 路由模式
+          <Select value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
+            <option value="auto">auto（正常调用，连续失败 3 次自动熔断 60s）</option>
+            <option value="force_manual">force_manual（强制 0 秒进入待管理员手工分派）</option>
+          </Select>
+        </label>
         {m.owner === m.backup && <p role="alert" className="error">请选择不同的主责与备份。</p>}
         <div className="note">
-          管理员修改后立即生效，新分工将用于后续提问；已分派的任务需要在工作台单独交接。
+          配置变更遵循「不追溯在途工单」口径：仅对新分派和新升级生效，在途工单保留原截止时间与值班人。
         </div>
       </div>
     </Panel>
   )
 }
+
 export function AddDomain({ groupId }) {
-  const { s, setS, show, close, toast } = useApp()
+  const { s, show, close, refresh, runAction } = useApp()
   const allGroups = s.groups || groups
   const [mode, setMode] = useState(groupId ? 'module' : 'group')
   const [targetGroup, setTargetGroup] = useState(groupId || allGroups[0]?.id || 'R1')
@@ -416,6 +489,7 @@ export function AddDomain({ groupId }) {
   const [description, setDescription] = useState('')
   const [owner, setOwner] = useState(staff[1]?.name || staff[0].name)
   const [backup, setBackup] = useState(staff[2]?.name || staff[0].name)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
   if (!canAdmin(s)) {
@@ -426,7 +500,8 @@ export function AddDomain({ groupId }) {
     )
   }
 
-  function submit() {
+  async function submit() {
+    if (saving) return
     if (owner === backup) return setError('第一责任人和第二责任人不能为同一人。')
     if (mode === 'group') {
       const gName = groupTitle.trim()
@@ -435,39 +510,54 @@ export function AddDomain({ groupId }) {
       if (allGroups.some((g) => normalized(g.title) === normalized(gName))) {
         return setError('已存在同名一级责任田，请直接为其新增子领域。')
       }
-      const res = addResponsibility(s, {
-        mode: 'group',
-        layer: Number(layer),
-        groupTitle: gName,
-        topics,
-        title: title.trim() || gName,
-        count,
-        description,
-        owner,
-        backup,
-      })
-      setS(res.state)
-      show('domain', { id: res.moduleId })
-      toast(`已新增责任田「${gName}」（${res.moduleId}）`)
+      setSaving(true)
+      try {
+        await runAction(async () => {
+          const created = await api.createDomain(s.actor, {
+            group_title: gName,
+            layer: Number(layer),
+            topics: topics
+              .split(/[\s,，、]+/)
+              .filter(Boolean),
+            title: title.trim() || gName,
+            count: Math.max(1, Number(count) || 1),
+            description: description.trim(),
+            owner_id: owner,
+            backup_id: backup,
+          })
+          await refresh(s.actor)
+          show('domain', { id: created.id })
+          return created
+        }, (created) => `已新增责任田「${gName}」（${created?.id}）`)
+      } catch (err) {
+        setError(err?.detail || err?.message || '新增失败')
+      } finally {
+        setSaving(false)
+      }
     } else {
       const mName = title.trim()
       if (!mName) return setError('请填写子领域名称。')
       if (!description.trim()) return setError('请填写功能说明。')
-      if (s.modules.some((m) => domain(m.id, allGroups)?.id === targetGroup && normalized(m.title) === normalized(mName))) {
-        return setError('该领域下已存在同名子领域。')
+      setSaving(true)
+      try {
+        await runAction(async () => {
+          const created = await api.createDomain(s.actor, {
+            group_id: targetGroup,
+            title: mName,
+            count: Math.max(1, Number(count) || 1),
+            description: description.trim(),
+            owner_id: owner,
+            backup_id: backup,
+          })
+          await refresh(s.actor)
+          show('domain', { id: created.id })
+          return created
+        }, (created) => `已新增子领域「${mName}」（${created?.id}）`)
+      } catch (err) {
+        setError(err?.detail || err?.message || '新增失败')
+      } finally {
+        setSaving(false)
       }
-      const res = addResponsibility(s, {
-        mode: 'module',
-        groupId: targetGroup,
-        title: mName,
-        count,
-        description,
-        owner,
-        backup,
-      })
-      setS(res.state)
-      show('domain', { id: res.moduleId })
-      toast(`已新增子领域「${mName}」（${res.moduleId}）`)
     }
   }
 
@@ -481,7 +571,7 @@ export function AddDomain({ groupId }) {
           <button className="btn secondary" onClick={close}>
             取消
           </button>
-          <button className="btn" onClick={submit}>
+          <button className="btn" disabled={saving} onClick={submit}>
             确认新增
           </button>
         </>

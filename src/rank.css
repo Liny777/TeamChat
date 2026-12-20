@@ -243,6 +243,10 @@
   color: var(--muted);
   transform: translateY(3px);
 }
+.rank-event > div {
+  min-width: 0;
+  flex: 1;
+}
 .rank-event time {
   display: block;
   font-size: 12px;
@@ -250,6 +254,11 @@
   margin-top: 6px;
 }
 .rank-event button {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
+  line-height: 1.5;
   text-align: left;
   font-size: 14px;
   color: var(--blue);
@@ -259,7 +268,8 @@
   text-decoration: underline;
 }
 .rank-event button svg {
-  vertical-align: middle;
+  flex-shrink: 0;
+  margin-top: 3px;
 }
 @media (max-width: 1100px) {
   .rank-podium {

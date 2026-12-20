@@ -1,8 +1,9 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { ChevronRight, CircleHelp, FileText, MessageSquareText } from 'lucide-react'
 import { Avatar, Person, Panel, useApp } from './ui.jsx'
 import { staff } from './data.js'
-import { ANSWER_POINTS, DOCUMENT_POINTS, ledgerFor, totalPoints, totals, workFor } from './model.js'
+import { ANSWER_POINTS, DOCUMENT_POINTS, load, totalPoints, totals, workFor } from './model.js'
+import * as api from './api.js'
 import './rank.css'
 
 function Medal({ rank }) {
@@ -59,11 +60,11 @@ function Rules({ close }) {
         <p>每位同事对同一问题首次提供有效人工答复时计分。追问、补充说明和 AI 自动答复均不计分。</p>
         <h3>
           <FileText size={18} />
-          发布文档 <strong>+{DOCUMENT_POINTS} 分</strong>
+          发布 Wiki 文档 <strong>+{DOCUMENT_POINTS} 分</strong>
         </h3>
-        <p>每份手册或文档首次发布时，作者获得积分。草稿、修订和从对话整理的问答不额外计分。</p>
+        <p>每份 Wiki 手册首次发布时，不可变原作者获得 +3 分。草稿、修订和从对话整理的问答发布均不额外计分。</p>
         <p className="rank-note">
-          积分相同的成员排名并列。待处理量只统计当前由本人负责、处于待接单或处理中的问题，不影响积分。
+          积分账本由数据库 `ck_points`、`uq_answer`、`uq_manual` 联合强约束保障，避免重复计分与篡改。
         </p>
       </div>
     </Panel>
@@ -72,8 +73,32 @@ function Rules({ close }) {
 
 function Ledger({ person, close }) {
   const { s, show, go } = useApp()
+  const [events, setEvents] = useState(null)
+  const [error, setError] = useState('')
   const baseline = staff.find((p) => p.name === person.name)
-  const events = ledgerFor(s, person.name)
+
+  useEffect(() => {
+    let active = true
+    api
+      .getUserLedger(s.actor, person.userId || person.name)
+      .then((res) => {
+        if (active) setEvents(res.items || [])
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err?.detail || '流水加载失败')
+          setEvents([])
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [s.actor, person.userId, person.name])
+
+  const baseAnswers = Math.max(0, person.answers - (person.ledgerAnswers ?? 0))
+  const baseManuals = Math.max(0, person.manuals - (person.ledgerManuals ?? 0))
+  const baseScore = totalPoints({ answers: baseAnswers, manuals: baseManuals })
+
   return (
     <Panel title="积分明细" close={close}>
       <div className="rank-summary">
@@ -87,14 +112,16 @@ function Ledger({ person, close }) {
           人工答复 {person.answers} 次 · 发布文档 {person.manuals} 份 · 待处理 {person.active} 个
         </p>
       </div>
-      <h3 className="rank-subhead">本次演示新增</h3>
-      {!events.length && (
-        <p className="rank-note">暂无新增积分。完成首次人工答复或发布文档后，可在这里查看记录。</p>
+      <h3 className="rank-subhead">后端新增流水</h3>
+      {events === null && <p className="rank-note">正在加载积分账本…</p>}
+      {error && <p className="rank-note error">{error}</p>}
+      {events && !events.length && (
+        <p className="rank-note">暂无新增积分。完成首次人工答复或发布 Wiki 文档后，可在这里查看记录。</p>
       )}
-      {events.map((e) => {
-        const isDoc = e.score === DOCUMENT_POINTS
-        const doc = isDoc && s.docs.find((d) => d.id === e.id && d.published)
-        const task = !isDoc && s.tickets.find((q) => q.id === e.id && workFor(s, q))
+      {events?.map((e) => {
+        const isDoc = e.ref_type === 'manual'
+        const doc = isDoc && s.docs.find((d) => d.id === e.ref_id && d.published)
+        const task = !isDoc && s.tickets.find((q) => q.id === e.ref_id && workFor(s, q))
         return (
           <div className="rank-event" key={e.id}>
             {isDoc ? <FileText size={17} /> : <MessageSquareText size={17} />}
@@ -107,29 +134,27 @@ function Ledger({ person, close }) {
                     show('doc', { id: doc.id })
                   }}
                 >
-                  {doc.title}
+                  <span>{doc.title}</span>
                   <ChevronRight size={14} />
                 </button>
               ) : task ? (
                 <button type="button" onClick={() => go('work', task.id)}>
-                  人工答复 · {task.title}
+                  <span>人工答复 · {task.title}</span>
                   <ChevronRight size={14} />
                 </button>
-              ) : isDoc ? (
-                '发布文档'
               ) : (
-                '首次人工答复'
+                <span>{e.reason || (isDoc ? '发布 Wiki 文档' : '首次人工答复')}</span>
               )}
-              <time>{new Date(e.time).toLocaleString('zh-CN', { hour12: false })}</time>
+              <time>{e.created_at ? new Date(e.created_at).toLocaleString('zh-CN', { hour12: false }) : ''}</time>
             </div>
             <strong>+{e.score}</strong>
           </div>
         )
       })}
-      <h3 className="rank-subhead">初始积分</h3>
+      <h3 className="rank-subhead">初始基线积分</h3>
       <p className="rank-note">
-        演示开始前共 {totalPoints(baseline)} 分，包含 {baseline.answers} 次答复和 {baseline.manuals}{' '}
-        份文档。初始数据只提供汇总。
+        演示开始前共 {baseScore} 分，包含 {baseAnswers} 次答复和 {baseManuals} 份文档
+        {baseline ? '。' : '（历史基线）。'}
       </p>
     </Panel>
   )
@@ -138,8 +163,25 @@ function Ledger({ person, close }) {
 export function Ranking() {
   const { s } = useApp()
   const [panel, setPanel] = useState('')
-  const scores = totals(s)
-  const rows = scores.map((p) => ({ ...p, rank: 1 + scores.findIndex((other) => other.total === p.total) }))
+
+  const rows = s.ranking?.length
+    ? s.ranking.map((r) => ({
+        userId: r.user_id,
+        name: r.name,
+        role: r.role,
+        answers: r.answers,
+        manuals: r.manuals,
+        ledgerAnswers: r.ledger_answers ?? 0,
+        ledgerManuals: r.ledger_manuals ?? 0,
+        total: r.score,
+        rank: r.rank,
+        active: load(s, r.name),
+      }))
+    : totals(s).map((p, _i, arr) => ({
+        ...p,
+        rank: 1 + arr.findIndex((other) => other.total === p.total),
+      }))
+
   const current = rows.find((p) => p.name === panel)
   const close = () => setPanel('')
   return (
@@ -148,7 +190,7 @@ export function Ranking() {
         <div>
           <h1>贡献积分榜</h1>
           <p>
-            人工答复 +{ANSWER_POINTS} 分，发布文档 +{DOCUMENT_POINTS} 分
+            人工答复 +{ANSWER_POINTS} 分，发布 Wiki 文档 +{DOCUMENT_POINTS} 分（问答发布 0 分）
           </p>
         </div>
         <button className="btn secondary" onClick={() => setPanel('rules')}>

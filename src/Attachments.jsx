@@ -1,53 +1,74 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, Lock, X } from 'lucide-react'
+import { useApp } from './ui.jsx'
+import * as api from './api.js'
 import './attachments.css'
 
 const types = ['image/png', 'image/jpeg', 'image/webp']
 const limit = 3
 
-// Limit the embedded data URL as well as the dimensions for local storage.
-async function compress(file) {
-  const url = URL.createObjectURL(file)
-  const image = new Image()
-  try {
-    image.src = url
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d')
-    const longest = Math.max(image.naturalWidth, image.naturalHeight)
-    for (const [edge, quality] of [
-      [1600, 0.91],
-      [1400, 0.82],
-      [1100, 0.74],
-      [850, 0.68],
-    ]) {
-      const scale = Math.min(1, edge / longest)
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
-      ctx.fillStyle = 'white'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      ctx.imageSmoothingQuality = 'high'
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
-      let src = canvas.toDataURL('image/webp', quality)
-      if (src.startsWith('data:image/png')) src = canvas.toDataURL('image/jpeg', quality)
-      if (src.startsWith('data:image/') && src.length < 460 * 1024) {
-        return {
-          id: 'img-' + Date.now() + '-' + Math.random().toString(36).slice(2),
-          name: file.name || '粘贴的截图',
-          src,
-          width: canvas.width,
-          height: canvas.height,
-        }
-      }
+function AuthorizedImage({ image, alt }) {
+  const { s } = useApp()
+  const [blobUrl, setBlobUrl] = useState(image.src || '')
+  const [denied, setDenied] = useState(false)
+
+  useEffect(() => {
+    if (image.src) {
+      setBlobUrl(image.src)
+      setDenied(false)
+      return
     }
-    throw new Error('图片压缩失败')
-  } finally {
-    URL.revokeObjectURL(url)
+    if (!image.url) return
+    let active = true
+    let created = ''
+    api
+      .fetchAttachmentBlob(s.actor, image.url)
+      .then((blob) => {
+        if (!active) return
+        created = URL.createObjectURL(blob)
+        setBlobUrl(created)
+        setDenied(false)
+      })
+      .catch(() => {
+        if (active) setDenied(true)
+      })
+    return () => {
+      active = false
+      if (created) URL.revokeObjectURL(created)
+    }
+  }, [image.src, image.url, s.actor])
+
+  if (denied) {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 4,
+          padding: '8px 10px',
+          fontSize: 12,
+          color: 'var(--muted)',
+        }}
+      >
+        <Lock size={14} />
+        无权查看
+      </span>
+    )
   }
+  if (!blobUrl) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
+        <LoaderCircle size={16} />
+      </span>
+    )
+  }
+  return <img src={blobUrl} alt={alt || image.name} />
 }
 
 export function AttachmentButton({ images = [], onChange, onBusy }) {
+  const { s } = useApp()
   const input = useRef(null)
   const current = useRef(images)
   current.current = images
@@ -63,7 +84,7 @@ export function AttachmentButton({ images = [], onChange, onBusy }) {
 
   async function add(files) {
     if (!files.length) return
-    if (processing.current) return setError('正在处理上一批截图，请稍后再试。')
+    if (processing.current) return setError('正在上传上一批截图，请稍后再试。')
     processing.current = true
     setBusy(true)
     onBusy?.(true)
@@ -82,9 +103,17 @@ export function AttachmentButton({ images = [], onChange, onBusy }) {
           errors.add('单张截图不能超过 8 MB，请裁剪后重试。')
         } else {
           try {
-            added.push(await compress(file))
-          } catch {
-            errors.add('有截图无法读取，请换一张图片或裁剪后重试。')
+            const staged = await api.stageAttachment(s.actor, file)
+            const previewUrl = URL.createObjectURL(file)
+            added.push({
+              id: staged.id,
+              name: staged.filename || file.name || '粘贴的截图',
+              url: staged.url,
+              src: previewUrl,
+              sizeBytes: staged.size_bytes,
+            })
+          } catch (err) {
+            errors.add(err?.detail || '截图上传失败，请重试。')
           }
         }
       }
@@ -181,7 +210,7 @@ function Viewer({ images, initial, close }) {
       }}
     >
       <div className="attachment-toolbar">
-        <span>{image.name}</span>
+        <span>{image.name} · 仅供授权人员排查，严禁进入草稿或公开问答</span>
         {images.length > 1 && (
           <>
             <button className="bare" type="button" onClick={() => move(-1)} aria-label="上一张截图">
@@ -199,7 +228,7 @@ function Viewer({ images, initial, close }) {
           <X size={20} />
         </button>
       </div>
-      <img src={image.src} alt={image.name} />
+      <AuthorizedImage image={image} alt={image.name} />
     </dialog>,
     document.body,
   )
@@ -211,7 +240,7 @@ export function AttachmentStrip({ images, onChange }) {
   return (
     <div className="attachment-strip">
       {images.map((image, i) => (
-        <div className="attachment-item" key={image.id}>
+        <div className="attachment-item" key={image.id || i}>
           <button
             className="attachment-thumb"
             type="button"
@@ -219,7 +248,7 @@ export function AttachmentStrip({ images, onChange }) {
             title={image.name}
             aria-label={`预览截图 ${i + 1}，${image.name}`}
           >
-            <img src={image.src} alt={image.name} />
+            <AuthorizedImage image={image} alt={image.name} />
           </button>
           {onChange && (
             <button

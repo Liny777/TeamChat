@@ -69,6 +69,7 @@ async def list_tickets(
     module_id: str | None = Query(default=None),
     routing_source: str | None = Query(default=None),
     triage_only: bool = Query(default=False),
+    include_details: bool = Query(default=False),
     viewer: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -86,7 +87,7 @@ async def list_tickets(
         )
     rows = (await db.execute(stmt)).scalars().all()
     items = [
-        await service.serialize_ticket(db, t, viewer=viewer, include_details=False)
+        await service.serialize_ticket(db, t, viewer=viewer, include_details=include_details)
         for t in rows
     ]
     return {"items": items}

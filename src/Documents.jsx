@@ -10,7 +10,8 @@ import {
 } from 'lucide-react'
 import { when, Person, useApp, Panel, Select, DomainIcon } from './ui.jsx'
 import { domain, visitor } from './data.js'
-import { uid, normalized, canManage, getModule, saveDoc, isValidWikiUrl } from './model.js'
+import { canManage, getModule, isValidWikiUrl } from './model.js'
+import * as api from './api.js'
 
 export function DocPanel({ id }) {
   const { s, show, go, close } = useApp()
@@ -22,15 +23,15 @@ export function DocPanel({ id }) {
       </Panel>
     )
   const m = getModule(s, doc.moduleId)
-  const g = domain(m.id, s.groups)
+  const g = m ? domain(m.id, s.groups) : null
   return (
     <Panel
       title={doc.type === '手册' ? 'Wiki 文档' : '已发布问答'}
-      subtitle={g.title + ' / ' + m.title}
+      subtitle={g && m ? g.title + ' / ' + m.title : doc.moduleId || '未指定模块'}
       close={close}
       footer={
         <>
-          {canManage(s, m) && (
+          {m && canManage(s, m) && (
             <button className="btn secondary" onClick={() => show('editDoc', { id })}>
               <PenLine size={15} />
               编辑
@@ -38,7 +39,7 @@ export function DocPanel({ id }) {
           )}
           <button
             className="btn"
-            onClick={() => go(s.actor === visitor ? 'chat' : 'history', null, { moduleId: m.id })}
+            onClick={() => go(s.actor === visitor ? 'chat' : 'history', null, { moduleId: m?.id })}
           >
             <MessagesSquare size={16} />
             {s.actor === visitor ? '向该模块提问' : '查看服务记录'}
@@ -75,31 +76,34 @@ export function DocPanel({ id }) {
             {doc.filename}
           </a>
         )}
-        <button className="row link-row" onClick={() => show('domain', { id: m.id })}>
-          <DomainIcon group={g} size={33} />
-          {m.title} · 主责 {m.owner}
-          <ChevronRight size={17} />
-        </button>
+        {m && g && (
+          <button className="row link-row" onClick={() => show('domain', { id: m.id })}>
+            <DomainIcon group={g} size={33} />
+            {m.title} · 主责 {m.owner}
+            <ChevronRight size={17} />
+          </button>
+        )}
       </article>
     </Panel>
   )
 }
 
 export function DocEditor({ id, moduleId }) {
-  const { s, setS, close, show, toast } = useApp()
+  const { s, close, show, refresh, runAction } = useApp()
   const prev = s.docs.find((d) => d.id === id)
   const isQA = prev?.type === '问答'
   const allowed = s.modules.filter((m) => canManage(s, m))
-  const [mod, choose] = useState(prev?.moduleId || moduleId || allowed[0]?.id || '')
+  const [mod, choose] = useState(prev?.moduleId || moduleId || allowed[0]?.id || s.modules[0]?.id || '')
   const [title, rename] = useState(prev?.title || '')
   const [url, setUrl] = useState(prev?.url || '')
   const [body, write] = useState(prev?.body || '')
   const [checked, review] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [error, warn] = useState('')
   const canPublish = canManage(s, getModule(s, mod))
-  const docType = isQA ? '问答' : '手册'
 
-  function save(published) {
+  async function save(published) {
+    if (saving) return
     if (!mod || !title.trim()) {
       return warn(isQA ? '请完整填写责任田、问题和解答。' : '请完整填写所属责任田和 Wiki 名称。')
     }
@@ -112,47 +116,44 @@ export function DocEditor({ id, moduleId }) {
     }
     if (published && (!checked || !canPublish)) return
 
-    const normTitle = normalized(title)
-    const normUrl = normalized(url)
-    const duplicated = s.docs.some((d) => {
-      if (d.id === id || d.type !== docType) return false
-      if (isQA) {
-        return normalized(d.body || '') === normalized(body) || (d.moduleId === mod && normalized(d.title) === normTitle)
-      }
-      return (normUrl && d.url && normalized(d.url) === normUrl) || (d.moduleId === mod && normalized(d.title) === normTitle)
-    })
-    if (duplicated) {
-      return warn(
-        isQA
-          ? '内容或同模块标题与现有内容重复，请直接修订原条目。'
-          : 'Wiki 地址或同模块名称已存在，请直接编辑原记录。',
-      )
+    setSaving(true)
+    warn('')
+    try {
+      await runAction(async () => {
+        let savedDoc
+        if (id) {
+          savedDoc = await api.updateDoc(s.actor, id, {
+            title: title.trim(),
+            ...(isQA ? { body: body.trim() } : { wiki_url: url.trim() }),
+          })
+        } else {
+          savedDoc = await api.createDoc(s.actor, {
+            module_id: mod,
+            title: title.trim(),
+            doc_type: isQA ? 'qa' : 'manual',
+            ...(isQA ? { body: body.trim() } : { wiki_url: url.trim() }),
+          })
+        }
+        let result = savedDoc
+        if (published) {
+          result = await api.publishDoc(s.actor, savedDoc.id)
+        }
+        await refresh(s.actor)
+        if (published) show('doc', { id: result.id })
+        else close()
+        return result
+      }, (res) => {
+        if (!published) return '已保存至历史问答的待发布列表'
+        if (res?.pointsAwarded > 0) {
+          return `已发布，作者 ${res.author} 积分 +${res.pointsAwarded}`
+        }
+        return '发布成功（本次不重复计分）'
+      })
+    } catch (err) {
+      warn(err?.detail || err?.message || '保存失败')
+    } finally {
+      setSaving(false)
     }
-
-    const doc = {
-      type: '手册',
-      tags: [],
-      author: s.actor,
-      ...prev,
-      id: id || uid('D'),
-      moduleId: mod,
-      title: title.trim(),
-      url: isQA ? prev?.url : url.trim(),
-      body: isQA ? body.trim() : prev?.body || '',
-      published,
-      time: Date.now(),
-    }
-    const next = saveDoc(s, doc)
-    setS(next)
-    if (published) show('doc', { id: doc.id })
-    else close()
-    toast(
-      published
-        ? next.ledger.length > s.ledger.length
-          ? '已发布，' + doc.author + ' 积分 +3'
-          : '发布成功'
-        : '已保存至历史问答的待发布列表',
-    )
   }
 
   return (
@@ -171,18 +172,18 @@ export function DocEditor({ id, moduleId }) {
       close={close}
       subtitle={
         isQA
-          ? '来自人工问答 · ' + (prev.source || '历史记录')
-          : '只需填写 Wiki 名称和 Wiki 地址，首次发布作者获得 3 积分。'
+          ? '来自人工问答 · ' + (prev.source || '历史记录') + '（发布不额外计分）'
+          : '只需填写 Wiki 名称和 Wiki 地址，首次发布记给不可变原作者 +3 积分。'
       }
       footer={
         <>
           {!prev?.published && (
-            <button className="btn secondary" onClick={() => save(false)}>
+            <button className="btn secondary" disabled={saving} onClick={() => save(false)}>
               保存草稿
             </button>
           )}
           {canPublish && (
-            <button className="btn" disabled={!checked} onClick={() => save(true)}>
+            <button className="btn" disabled={saving || !checked} onClick={() => save(true)}>
               <CircleCheck size={16} />
               {prev?.published ? '更新发布' : '审核并发布'}
             </button>
@@ -195,6 +196,7 @@ export function DocEditor({ id, moduleId }) {
           所属责任田
           <Select
             value={mod}
+            disabled={Boolean(prev)}
             onChange={(e) => {
               choose(e.target.value)
               review(false)
@@ -268,7 +270,7 @@ export function DocEditor({ id, moduleId }) {
               />
             </label>
             <div className="note">
-              只需维护 Wiki 名称和可访问地址即可，后续文档更新直接在 Wiki 中完成。
+              只需维护 Wiki 名称和可访问地址即可；由后端按 pageId 或规范化 URL 唯一去重，作者字段不可篡改。
             </div>
           </>
         )}

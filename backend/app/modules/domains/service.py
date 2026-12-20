@@ -148,6 +148,8 @@ async def create_domain_module(
     owner_ref: str,
     backup_ref: str,
     description: str = "",
+    count: int | None = None,
+    layer: int | None = None,
 ) -> dict:
     owner = await resolve_user_ref(db, owner_ref)
     backup = await resolve_user_ref(db, backup_ref)
@@ -186,7 +188,7 @@ async def create_domain_module(
             topics_json=json.dumps(topics or [], ensure_ascii=False),
             color=GROUP_COLORS[sort_idx % len(GROUP_COLORS)],
             sort_index=sort_idx,
-            layer=sort_idx // 3,
+            layer=layer if layer is not None else sort_idx // 3,
         )
         db.add(target_group)
         await db.flush()
@@ -207,7 +209,7 @@ async def create_domain_module(
         group_id=target_group.id,
         title=cleaned_title,
         title_key=cleaned_title.lower(),
-        count_label=0,
+        count_label=count if count is not None else 0,
         owner_id=owner.id,
         backup_id=backup.id,
         description=description.strip(),
@@ -228,6 +230,7 @@ async def create_domain_module(
         "group_id": target_group.id,
         "group_title": target_group.title,
         "title": mod.title,
+        "count": mod.count_label,
         "owner_id": owner.id,
         "owner_name": owner.name,
         "backup_id": backup.id,
@@ -244,6 +247,7 @@ async def update_module(
     owner_ref: str | None = None,
     backup_ref: str | None = None,
     description: str | None = None,
+    count: int | None = None,
     repo_mapping: list[str] | None = None,
 ) -> dict:
     """Update module metadata/owners.
@@ -279,6 +283,8 @@ async def update_module(
         mod.title_key = cleaned.lower()
     if description is not None:
         mod.description = description.strip()
+    if count is not None:
+        mod.count_label = max(0, count)
     if repo_mapping is not None:
         mod.repo_mapping_json = json.dumps(repo_mapping, ensure_ascii=False)
     mod.updated_at = datetime.now(timezone.utc)
@@ -303,6 +309,7 @@ async def update_module(
         "backup_id": mod.backup_id,
         "backup_name": backup_u.name if backup_u else mod.backup_id,
         "description": mod.description,
+        "count": mod.count_label,
         "repo_mapping": json.loads(mod.repo_mapping_json or "[]"),
         "retroactive": False,
     }
