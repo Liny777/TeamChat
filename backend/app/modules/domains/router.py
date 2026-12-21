@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import require_admin
+from app.core.security import get_current_user, require_admin
 from app.models import User
 from app.modules.domains import service
 
@@ -44,7 +44,10 @@ class UpdateSettingsRequest(BaseModel):
 
 
 @router.get("/domains/tree")
-async def domains_tree(db: AsyncSession = Depends(get_db)) -> dict:
+async def domains_tree(
+    _user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
     return await service.get_domains_tree(db)
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -116,9 +117,11 @@ def save_validated_image(
 
     ext = ALLOWED_MIME_TO_EXT[detected]
     digest = hashlib.sha256(data).hexdigest()
-    key = f"{uuid.uuid4().hex}{ext}"
+    raw_name = f"{uuid.uuid4().hex}{ext}"
 
     if storage_dir is None and _use_s3():
+        prefix = settings.s3_key_prefix.strip("/")
+        key = f"{prefix}/{raw_name}" if prefix else raw_name
         bucket = _ensure_s3_bucket()
         _s3_client().put_object(
             Bucket=bucket,
@@ -128,6 +131,7 @@ def save_validated_image(
             Metadata={"sha256": digest},
         )
     else:
+        key = raw_name
         root = _ensure_storage_root(storage_dir)
         dest = (root / key).resolve()
         if dest.parent != root:
@@ -174,22 +178,43 @@ def delete_blob(storage_key: str, storage_dir: Path | None = None) -> bool:
     return True
 
 
-def clear_all_blobs(storage_dir: Path | None = None) -> None:
+def clear_all_blobs(
+    storage_dir: Path | None = None,
+    only_keys: Sequence[str] | None = None,
+) -> int:
+    """Delete ONLY explicitly specified keys on S3/MinIO (review #01).
+
+    Never enumerates or wipes an entire S3 bucket.
+    """
+    deleted = 0
     if storage_dir is None and _use_s3():
+        if not only_keys:
+            # Refuse blind whole-bucket deletion on object storage.
+            return 0
         bucket = _ensure_s3_bucket()
         client = _s3_client()
-        paginator = client.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=bucket):
-            objs = [{"Key": o["Key"]} for o in page.get("Contents", [])]
-            if objs:
-                client.delete_objects(Bucket=bucket, Delete={"Objects": objs})
-        return
+        keys = [k for k in dict.fromkeys(only_keys) if k]
+        for i in range(0, len(keys), 1000):
+            batch = [{"Key": k} for k in keys[i : i + 1000]]
+            client.delete_objects(Bucket=bucket, Delete={"Objects": batch})
+            deleted += len(batch)
+        return deleted
 
     root = (storage_dir or get_settings().storage_dir).resolve()
-    if root.exists():
-        for child in root.iterdir():
-            if child.is_file():
-                child.unlink(missing_ok=True)
+    if not root.exists():
+        return 0
+    if only_keys is not None:
+        for key in dict.fromkeys(only_keys):
+            path = (root / key).resolve()
+            if path.parent == root and path.is_file():
+                path.unlink(missing_ok=True)
+                deleted += 1
+        return deleted
+    for child in root.iterdir():
+        if child.is_file():
+            child.unlink(missing_ok=True)
+            deleted += 1
+    return deleted
 
 
 def check_storage_health() -> dict:

@@ -201,7 +201,7 @@ async def test_ai_outage_circuit_breaker_and_admin_batch_assign(
     ntfs = (await client.get("/api/notifications", headers={"X-Demo-User": "u_chen"})).json()["items"]
     assert any(n["event_type"] == "admin_triage_duty_notice" and n["ticket_id"] == triage_ids[0] for n in ntfs)
 
-    # User-selected module still bypasses AI cleanly even while circuit is open
+    # User-selected module still bypasses AI classifier circuit breaker cleanly and routes to R6.1 owner
     bypass = await client.post(
         "/api/tickets",
         json={"title": "自选模块绕过 AI", "module_id": "R6.1"},
@@ -209,7 +209,7 @@ async def test_ai_outage_circuit_breaker_and_admin_batch_assign(
     )
     assert bypass.status_code == 201
     assert bypass.json()["routing_source"] == "user_selected"
-    assert bypass.json()["ai_status"] == "skipped"
+    assert bypass.json()["ai_status"] == "completed"
     assert bypass.json()["handler_name"] == "赵凯"
 
     # Admin batch-assigns the 3 fallback tickets to R8.1

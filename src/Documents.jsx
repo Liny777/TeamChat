@@ -94,9 +94,16 @@ export function DocEditor({ id, moduleId }) {
   const isQA = prev?.type === '问答'
   const allowed = s.modules.filter((m) => canManage(s, m))
   const [mod, choose] = useState(prev?.moduleId || moduleId || allowed[0]?.id || s.modules[0]?.id || '')
-  const [title, rename] = useState(prev?.title || '')
-  const [url, setUrl] = useState(prev?.url || '')
-  const [body, write] = useState(prev?.body || '')
+  const [title, rename] = useState(
+    prev?.hasPendingRevision && prev?.pendingTitle != null ? prev.pendingTitle : prev?.title || '',
+  )
+  const [url, setUrl] = useState(
+    prev?.hasPendingRevision && prev?.pendingUrl != null ? prev.pendingUrl : prev?.url || '',
+  )
+  const [body, write] = useState(
+    prev?.hasPendingRevision && prev?.pendingBody != null ? prev.pendingBody : prev?.body || '',
+  )
+  const canEditModule = !prev || !prev.moduleId
   const [checked, review] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, warn] = useState('')
@@ -123,6 +130,7 @@ export function DocEditor({ id, moduleId }) {
         let savedDoc
         if (id) {
           savedDoc = await api.updateDoc(s.actor, id, {
+            ...(canEditModule && mod ? { module_id: mod } : {}),
             title: title.trim(),
             ...(isQA ? { body: body.trim() } : { wiki_url: url.trim() }),
           })
@@ -136,7 +144,9 @@ export function DocEditor({ id, moduleId }) {
         }
         let result = savedDoc
         if (published) {
-          result = await api.publishDoc(s.actor, savedDoc.id)
+          result = await api.publishDoc(s.actor, savedDoc.id, {
+            ...(canEditModule && mod ? { module_id: mod } : {}),
+          })
         }
         await refresh(s.actor)
         if (published) show('doc', { id: result.id })
@@ -177,9 +187,9 @@ export function DocEditor({ id, moduleId }) {
       }
       footer={
         <>
-          {!prev?.published && (
+          {(!prev?.published || prev?.hasPendingRevision) && (
             <button className="btn secondary" disabled={saving} onClick={() => save(false)}>
-              保存草稿
+              {prev?.published ? '保存待审修订' : '保存草稿'}
             </button>
           )}
           {canPublish && (
@@ -196,7 +206,7 @@ export function DocEditor({ id, moduleId }) {
           所属责任田
           <Select
             value={mod}
-            disabled={Boolean(prev)}
+            disabled={!canEditModule}
             onChange={(e) => {
               choose(e.target.value)
               review(false)

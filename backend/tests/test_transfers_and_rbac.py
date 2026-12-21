@@ -220,9 +220,9 @@ async def test_attachment_magic_bytes_auth_gc_and_sanitized_draft(
     denied = await client.get(f"/api/attachments/{att_id}", headers={"X-Demo-User": "u_li"})
     assert denied.status_code == 403
 
-    # Also ensure ticket detail hides attachment URLs from unrelated viewer
-    unrel_detail = (await client.get(f"/api/tickets/{tid}", headers={"X-Demo-User": "u_li"})).json()
-    assert unrel_detail["messages"][0]["attachments"] == []
+    # Review #03: unrelated viewer is strictly blocked (403) from raw ticket detail
+    unrel_resp = await client.get(f"/api/tickets/{tid}", headers={"X-Demo-User": "u_li"})
+    assert unrel_resp.status_code == 403
 
     # Accept -> answer -> resolve -> QA draft MUST NOT contain screenshot ID or URL
     await client.post(f"/api/tickets/{tid}/accept", headers={"X-Demo-User": "u_zhao"})

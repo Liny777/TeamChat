@@ -24,6 +24,7 @@ export const API_BASE =
     : '')
 
 export const STATUS_MAP = {
+  ai_answered: 'AI 已答复',
   pending_accept: '待接单',
   in_progress: '处理中',
   pending_confirm: '待确认',
@@ -187,6 +188,10 @@ export function adaptDoc(d) {
     body: d.body || '',
     url: d.wiki_url || undefined,
     wikiKey: d.wiki_key || undefined,
+    hasPendingRevision: Boolean(d.has_pending_revision),
+    pendingTitle: d.pending_title ?? null,
+    pendingBody: d.pending_body ?? null,
+    pendingUrl: d.pending_wiki_url ?? null,
     tags: d.tags || [],
     author: d.author_name || idToName[d.author_id] || d.author_id,
     authorId: d.author_id,
@@ -201,12 +206,14 @@ export function adaptDoc(d) {
 }
 
 export async function fetchSnapshot(actorName = '方可') {
-  const [health, usersRes, treeRes, ticketsRes, historyRes, rankingRes, notifRes] =
+  const [health, me, usersRes, treeRes, ticketsRes, historyRes, rankingRes, notifRes] =
     await Promise.all([
       apiFetch('/api/health', { actor: actorName }),
+      apiFetch('/api/me', { actor: actorName }),
       apiFetch('/api/users', { actor: actorName }),
       apiFetch('/api/domains/tree', { actor: actorName }),
-      apiFetch('/api/tickets?include_details=true', { actor: actorName }),
+      // Review #10: load summary list only; fetch full thread on demand via GET /api/tickets/{id}
+      apiFetch('/api/tickets?limit=100', { actor: actorName }),
       apiFetch('/api/history?include_drafts=true', { actor: actorName }),
       apiFetch('/api/ranking', { actor: actorName }),
       apiFetch('/api/notifications', { actor: actorName }),
@@ -244,6 +251,7 @@ export async function fetchSnapshot(actorName = '方可') {
 
   return {
     health,
+    me,
     users: usersRes.items || [],
     groups,
     modules,
@@ -316,11 +324,24 @@ export async function resolveTicket(actor, ticketId, expectedVersion) {
   return adaptTicket(res)
 }
 
-export async function reopenTicket(actor, ticketId, note = '', expectedVersion) {
+export async function reopenTicket(actor, ticketId, note = '', expectedVersion, attachmentIds = []) {
   const res = await apiFetch(`/api/tickets/${ticketId}/reopen`, {
     actor,
     method: 'POST',
-    body: { note, ...(expectedVersion != null ? { expected_version: expectedVersion } : {}) },
+    body: {
+      note,
+      attachment_ids: attachmentIds,
+      ...(expectedVersion != null ? { expected_version: expectedVersion } : {}),
+    },
+  })
+  return adaptTicket(res)
+}
+
+export async function handoffTicket(actor, ticketId, payload = {}) {
+  const res = await apiFetch(`/api/tickets/${ticketId}/handoff`, {
+    actor,
+    method: 'POST',
+    body: payload,
   })
   return adaptTicket(res)
 }
@@ -428,8 +449,12 @@ export async function updateDoc(actor, docId, payload) {
   return adaptDoc(res)
 }
 
-export async function publishDoc(actor, docId) {
-  const res = await apiFetch(`/api/docs/${docId}/publish`, { actor, method: 'POST' })
+export async function publishDoc(actor, docId, payload = {}) {
+  const res = await apiFetch(`/api/docs/${docId}/publish`, {
+    actor,
+    method: 'POST',
+    body: payload,
+  })
   return adaptDoc(res)
 }
 

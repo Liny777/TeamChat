@@ -29,6 +29,9 @@ async def get_me(user: User = Depends(get_current_user)) -> dict:
 
 
 @router.get("/users")
-async def list_users(db: AsyncSession = Depends(get_db)) -> dict:
+async def list_users(
+    _user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
     rows = (await db.execute(select(User).order_by(User.id))).scalars().all()
     return {"items": [serialize_user(u) for u in rows]}

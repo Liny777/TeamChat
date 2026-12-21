@@ -83,6 +83,8 @@ export function Flow({ moduleId, id }) {
   const m = getModule(s, selected)
   const duty = q?.duty || s.duty
   const receiver = q?.status === '待接单' ? q.handler : null
+  const escalateMin = s.settings?.escalate_minutes || 30
+  const overloadMax = s.settings?.overload_threshold || 3
   return (
     <section className="journey">
       {q && (
@@ -156,7 +158,7 @@ export function Flow({ moduleId, id }) {
                 tone="first"
                 active={receiver === m.owner && !q?.finalEscalation}
               />
-              <Bridge>30 分钟未接单</Bridge>
+              <Bridge>{escalateMin} 分钟未接单</Bridge>
               <Receiver
                 name={m.backup}
                 label="第二责任人"
@@ -164,7 +166,7 @@ export function Flow({ moduleId, id }) {
                 tone="second"
                 active={receiver === m.backup && !q?.finalEscalation}
               />
-              <Bridge>再过 30 分钟未接单</Bridge>
+              <Bridge>再过 {escalateMin} 分钟未接单</Bridge>
               <Receiver
                 name={leader}
                 label="团队负责人"
@@ -182,7 +184,7 @@ export function Flow({ moduleId, id }) {
                 tone="first"
                 active={receiver === duty}
               />
-              <Bridge>30 分钟未接单</Bridge>
+              <Bridge>{escalateMin} 分钟未接单</Bridge>
               <Receiver
                 name={leader}
                 label="团队负责人"
@@ -196,7 +198,7 @@ export function Flow({ moduleId, id }) {
             {m && (
               <p>
                 <Timer size={16} />
-                主责已有 3 个及以上待处理问题，且备份负载更低时，会直接通知第二责任人。
+                主责已有 {overloadMax} 个及以上待处理问题，且备份负载更低时，会直接通知第二责任人。
               </p>
             )}
             <p>

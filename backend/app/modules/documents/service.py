@@ -1,4 +1,4 @@
-"""Knowledge docs (Wiki-only manuals + Q&A drafts) & immutable author +3 scoring."""
+"""Knowledge docs (Wiki-only manuals + Q&A drafts), pending revisions, and RBAC (review #08 & #14)."""
 from __future__ import annotations
 
 import json
@@ -28,6 +28,30 @@ async def _next_doc_id(db: AsyncSession) -> str:
     return f"D{(max(nums) if nums else 120) + 1}"
 
 
+def _is_public_doc(doc: KnowledgeDoc) -> bool:
+    try:
+        acl = json.loads(doc.source_acl_json or '{"scope": "public"}')
+        return acl.get("scope", "public") == "public"
+    except Exception:
+        return False
+
+
+def _can_review_module(user: User, mod: ResponsibilityModule | None) -> bool:
+    if user.is_admin:
+        return True
+    if mod is not None and user.id in {mod.owner_id, mod.backup_id}:
+        return True
+    return False
+
+
+def _can_view_draft(user: User, doc: KnowledgeDoc, mod: ResponsibilityModule | None) -> bool:
+    if user.is_admin or doc.author_id == user.id:
+        return True
+    if mod is not None and user.id in {mod.owner_id, mod.backup_id}:
+        return True
+    return False
+
+
 def serialize_doc(doc: KnowledgeDoc, users: dict[str, User]) -> dict:
     return {
         "id": doc.id,
@@ -37,6 +61,10 @@ def serialize_doc(doc: KnowledgeDoc, users: dict[str, User]) -> dict:
         "body": doc.body,
         "wiki_url": doc.wiki_url,
         "wiki_key": doc.wiki_key,
+        "has_pending_revision": bool(doc.has_pending_revision),
+        "pending_title": doc.pending_title,
+        "pending_body": doc.pending_body,
+        "pending_wiki_url": doc.pending_wiki_url,
         "tags": json.loads(doc.tags_json or "[]"),
         "author_id": doc.author_id,
         "author_name": users[doc.author_id].name if doc.author_id in users else doc.author_id,
@@ -59,20 +87,37 @@ def serialize_doc(doc: KnowledgeDoc, users: dict[str, User]) -> dict:
 async def list_history(
     db: AsyncSession,
     *,
+    viewer: User,
     module_id: str | None = None,
     doc_type: str | None = None,
     include_drafts: bool = False,
 ) -> dict:
     stmt = select(KnowledgeDoc).order_by(KnowledgeDoc.updated_at.desc(), KnowledgeDoc.id.desc())
-    if not include_drafts:
-        stmt = stmt.where(KnowledgeDoc.is_published.is_(True))
     if module_id:
         stmt = stmt.where(KnowledgeDoc.module_id == module_id)
     if doc_type:
         stmt = stmt.where(KnowledgeDoc.doc_type == doc_type)
     docs = (await db.execute(stmt)).scalars().all()
     users = {u.id: u for u in (await db.execute(select(User))).scalars().all()}
-    return {"items": [serialize_doc(d, users) for d in docs]}
+    mods = {m.id: m for m in (await db.execute(select(ResponsibilityModule))).scalars().all()}
+
+    items: list[dict] = []
+    for d in docs:
+        mod = mods.get(d.module_id) if d.module_id else None
+        if d.is_published:
+            if not _is_public_doc(d) and not viewer.is_admin:
+                continue
+            item = serialize_doc(d, users)
+            # Only expose pending revision text to author/reviewer/admin
+            if not (include_drafts and _can_view_draft(viewer, d, mod)):
+                item["pending_title"] = None
+                item["pending_body"] = None
+                item["pending_wiki_url"] = None
+            items.append(item)
+        elif include_drafts and _can_view_draft(viewer, d, mod):
+            items.append(serialize_doc(d, users))
+
+    return {"items": items}
 
 
 async def create_doc(
@@ -101,7 +146,6 @@ async def create_doc(
         if not wiki_url or not wiki_url.strip():
             raise HTTPException(status_code=400, detail="开发者手册仅登记 Wiki 地址，wiki_url 为必填项")
         norm_url, wiki_key = normalize_wiki_url(wiki_url)
-        # Pre-check duplicates for friendly 409 message; DB partial unique indexes also enforce
         dup_key = (
             await db.execute(
                 select(KnowledgeDoc.id).where(
@@ -158,33 +202,79 @@ async def update_doc(
     doc_id: str,
     *,
     actor: User,
+    module_id: str | None = None,
     title: str | None = None,
     wiki_url: str | None = None,
     body: str | None = None,
     tags: list[str] | None = None,
 ) -> dict:
-    """Update doc metadata. ``author_id`` is strictly immutable!"""
+    """Update doc metadata.
+
+    - Review #08: allows author, module owner/backup, or admin.
+    - Unapproved edits to ALREADY PUBLISHED docs go into ``pending_*`` columns so
+      public readers & AI RAG keep seeing the last approved version until published.
+    - Review #14: allows assigning ``module_id`` on uncategorized QA drafts.
+    - ``author_id`` is strictly immutable!
+    """
     doc = await db.get(KnowledgeDoc, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="文档不存在")
-    if not (actor.is_admin or actor.id == doc.author_id):
-        raise HTTPException(status_code=403, detail="仅文档作者或管理员可编辑")
 
-    if title is not None:
-        cleaned = title.strip()
-        if not cleaned:
-            raise HTTPException(status_code=400, detail="文档标题不能为空")
-        doc.title = cleaned
-        doc.title_key = cleaned.lower()
-    if wiki_url is not None and doc.doc_type == "manual":
-        norm_url, wiki_key = normalize_wiki_url(wiki_url)
-        doc.wiki_url = norm_url
-        doc.wiki_key = wiki_key
-    if body is not None:
-        doc.body = body.strip()
+    current_mod = await db.get(ResponsibilityModule, doc.module_id) if doc.module_id else None
+    target_mod = current_mod
+    if module_id is not None and module_id != doc.module_id:
+        new_mod = await db.get(ResponsibilityModule, module_id)
+        if new_mod is None:
+            raise HTTPException(status_code=404, detail=f"责任田模块不存在：{module_id}")
+        target_mod = new_mod
+
+    allowed = (
+        actor.is_admin
+        or actor.id == doc.author_id
+        or _can_review_module(actor, current_mod)
+        or (doc.module_id is None and target_mod is not None and _can_review_module(actor, target_mod))
+    )
+    if not allowed:
+        raise HTTPException(status_code=403, detail="仅文档作者、模块负责人或管理员可编辑")
+
+    if module_id is not None and doc.module_id is None:
+        doc.module_id = module_id
+    elif module_id is not None and module_id != doc.module_id:
+        if not (actor.is_admin or _can_review_module(actor, target_mod)):
+            raise HTTPException(status_code=403, detail="无权将文档变更至目标模块")
+        doc.module_id = module_id
+
+    if doc.is_published:
+        # Stage unapproved revisions without overwriting public fields!
+        if title is not None:
+            cleaned = title.strip()
+            if not cleaned:
+                raise HTTPException(status_code=400, detail="文档标题不能为空")
+            doc.pending_title = cleaned
+        if wiki_url is not None and doc.doc_type == "manual":
+            norm_url, _wiki_key = normalize_wiki_url(wiki_url)
+            doc.pending_wiki_url = norm_url
+        if body is not None:
+            doc.pending_body = body.strip()
+        if any(v is not None for v in (title, wiki_url, body)):
+            doc.has_pending_revision = True
+    else:
+        if title is not None:
+            cleaned = title.strip()
+            if not cleaned:
+                raise HTTPException(status_code=400, detail="文档标题不能为空")
+            doc.title = cleaned
+            doc.title_key = cleaned.lower()
+        if wiki_url is not None and doc.doc_type == "manual":
+            norm_url, wiki_key = normalize_wiki_url(wiki_url)
+            doc.wiki_url = norm_url
+            doc.wiki_key = wiki_key
+        if body is not None:
+            doc.body = body.strip()
+        doc.doc_version += 1
+
     if tags is not None:
         doc.tags_json = json.dumps(tags, ensure_ascii=False)
-    doc.doc_version += 1
     doc.updated_at = utcnow()
     try:
         await db.commit()
@@ -201,19 +291,56 @@ async def publish_doc(
     doc_id: str,
     *,
     publisher: User,
+    module_id: str | None = None,
+    expected_version: int | None = None,
 ) -> dict:
-    """Publish a doc.
+    """Publish a draft or promote a pending revision.
 
-    - Manual (Wiki link): first publish awards +3 to immutable ``doc.author_id``
-      (NOT ``publisher.id`` if different!). Subsequent publishes award 0.
-    - QA draft: publish awards 0 points.
+    - Review #08: requires admin OR owner/backup of the target module.
+    - Review #14: accepts ``module_id`` to categorize unknown-module QA drafts.
+    - Manual (Wiki link): first publish awards +3 to immutable ``doc.author_id``.
+    - QA draft & revisions: award 0 points.
     """
     doc = await db.get(KnowledgeDoc, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="文档不存在")
+    if expected_version is not None and doc.doc_version != expected_version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"文档版本已变更（期望 v{expected_version}，当前 v{doc.doc_version}）",
+        )
+
+    effective_module_id = module_id or doc.module_id
+    if not effective_module_id:
+        raise HTTPException(status_code=400, detail="发布前请先指定所属责任田模块")
+
+    mod = await db.get(ResponsibilityModule, effective_module_id)
+    if mod is None:
+        raise HTTPException(status_code=404, detail=f"责任田模块不存在：{effective_module_id}")
+
+    if not _can_review_module(publisher, mod):
+        raise HTTPException(status_code=403, detail="仅对应责任田主备负责人或管理员可审核发布")
+
+    doc.module_id = effective_module_id
     now = utcnow()
     points_awarded = 0
     recipient_id: str | None = None
+
+    # Promote pending revision fields if present
+    if doc.has_pending_revision:
+        if doc.pending_title is not None:
+            doc.title = doc.pending_title
+            doc.title_key = doc.pending_title.lower()
+        if doc.pending_body is not None:
+            doc.body = doc.pending_body
+        if doc.pending_wiki_url is not None and doc.doc_type == "manual":
+            norm_url, wiki_key = normalize_wiki_url(doc.pending_wiki_url)
+            doc.wiki_url = norm_url
+            doc.wiki_key = wiki_key
+        doc.pending_title = None
+        doc.pending_body = None
+        doc.pending_wiki_url = None
+        doc.has_pending_revision = False
 
     is_first_publish = doc.first_published_at is None
     doc.is_published = True
@@ -250,7 +377,7 @@ async def publish_doc(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="文档发布积分写入冲突") from exc
+        raise HTTPException(status_code=409, detail="文档地址或标题冲突，或积分重复写入") from exc
 
     users = {u.id: u for u in (await db.execute(select(User))).scalars().all()}
     result = serialize_doc(doc, users)

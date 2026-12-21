@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -36,12 +37,14 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     role_label: Mapped[str] = mapped_column(String(128), nullable=False)
-    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    is_user_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    base_answers: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    base_manuals: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    is_user_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+    base_answers: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    base_manuals: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class ResponsibilityGroup(Base):
@@ -49,11 +52,13 @@ class ResponsibilityGroup(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     title: Mapped[str] = mapped_column(String(128), nullable=False)
-    topics_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
-    color: Mapped[str] = mapped_column(String(32), default="#2867fc", nullable=False)
-    sort_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    layer: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    topics_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
+    color: Mapped[str] = mapped_column(String(32), default="#2867fc", server_default=text("'#2867fc'"), nullable=False)
+    sort_index: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    layer: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
     modules: Mapped[list["ResponsibilityModule"]] = relationship(
         back_populates="group",
@@ -74,14 +79,16 @@ class ResponsibilityModule(Base):
     )
     title: Mapped[str] = mapped_column(String(128), nullable=False)
     title_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    count_label: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    count_label: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
     owner_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     backup_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    repo_mapping_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", server_default=text("''"), nullable=False)
+    repo_mapping_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now(), nullable=False
     )
 
     group: Mapped[ResponsibilityGroup] = relationship(back_populates="modules")
@@ -105,11 +112,11 @@ class SystemSetting(Base):
     duty_user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     escalation_owner_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     escalation_backup_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    overload_threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
-    escalate_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
-    ai_degrade_mode: Mapped[str] = mapped_column(String(32), default="auto", nullable=False)
+    overload_threshold: Mapped[int] = mapped_column(Integer, default=3, server_default=text("3"), nullable=False)
+    escalate_minutes: Mapped[int] = mapped_column(Integer, default=30, server_default=text("30"), nullable=False)
+    ai_degrade_mode: Mapped[str] = mapped_column(String(32), default="auto", server_default=text("'auto'"), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now(), nullable=False
     )
 
 
@@ -118,11 +125,11 @@ class Ticket(Base):
     __table_args__ = (
         UniqueConstraint("author_id", "client_request_id", name="uq_ticket_author_req"),
         CheckConstraint(
-            "status IN ('pending_accept', 'in_progress', 'pending_confirm', 'resolved')",
+            "status IN ('ai_answered', 'pending_accept', 'in_progress', 'pending_confirm', 'resolved')",
             name="ck_ticket_status",
         ),
         CheckConstraint(
-            "receiver_role IN ('primary', 'backup', 'duty', 'admin_triage', 'escalation_final')",
+            "receiver_role IN ('none', 'primary', 'backup', 'duty', 'admin_triage', 'escalation_final')",
             name="ck_ticket_receiver_role",
         ),
         CheckConstraint(
@@ -145,6 +152,8 @@ class Ticket(Base):
             sqlite_where=text("module_id IS NULL AND status = 'pending_accept'"),
             postgresql_where=text("module_id IS NULL AND status = 'pending_accept'"),
         ),
+        Index("idx_tickets_handler_status", "handler_id", "status"),
+        Index("idx_tickets_author_created", "author_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -154,21 +163,37 @@ class Ticket(Base):
     )
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     author_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    handler_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
+    handler_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("users.id"), nullable=True)
     duty_user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), default="pending_accept", nullable=False)
-    receiver_role: Mapped[str] = mapped_column(String(32), default="primary", nullable=False)
-    routing_source: Mapped[str] = mapped_column(String(32), default="ai_classified", nullable=False)
-    next_action: Mapped[str] = mapped_column(String(64), default="escalate_backup", nullable=False)
-    ai_status: Mapped[str] = mapped_column(String(32), default="none", nullable=False)
-    round_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    is_seed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="pending_accept", server_default=text("'pending_accept'"), nullable=False
+    )
+    receiver_role: Mapped[str] = mapped_column(
+        String(32), default="primary", server_default=text("'primary'"), nullable=False
+    )
+    routing_source: Mapped[str] = mapped_column(
+        String(32), default="ai_classified", server_default=text("'ai_classified'"), nullable=False
+    )
+    next_action: Mapped[str] = mapped_column(
+        String(64), default="escalate_backup", server_default=text("'escalate_backup'"), nullable=False
+    )
+    ai_status: Mapped[str] = mapped_column(
+        String(32), default="none", server_default=text("'none'"), nullable=False
+    )
+    round_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    is_seed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class TicketHelper(Base):
@@ -183,7 +208,9 @@ class TicketHelper(Base):
     )
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     invited_by_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class AIGeneration(Base):
@@ -201,32 +228,44 @@ class AIGeneration(Base):
     ticket_id: Mapped[str] = mapped_column(
         String(32), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False
     )
-    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="pending", server_default=text("'pending'"), nullable=False
+    )
     predicted_module_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    confidence: Mapped[str] = mapped_column(String(32), default="none", nullable=False)
+    confidence: Mapped[str] = mapped_column(
+        String(32), default="none", server_default=text("'none'"), nullable=False
+    )
     answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    citations_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
-    sandbox_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    citations_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
+    sandbox_used: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class TicketMessage(Base):
     __tablename__ = "ticket_messages"
+    __table_args__ = (
+        Index("idx_messages_ticket_seq", "ticket_id", "seq_no"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("msg_"))
     ticket_id: Mapped[str] = mapped_column(
         String(32), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False
     )
+    seq_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
     author_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("users.id"), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    is_human_answer: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    is_ai: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_human_answer: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    is_ai: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     ai_generation_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("ai_generations.id"), nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class Attachment(Base):
@@ -256,7 +295,9 @@ class Attachment(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class TicketTransfer(Base):
@@ -283,14 +324,21 @@ class TicketTransfer(Base):
     )
     from_user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     to_user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", server_default=text("''"), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="pending", server_default=text("'pending'"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class TicketAssignmentLog(Base):
     __tablename__ = "ticket_assignment_logs"
+    __table_args__ = (
+        Index("idx_logs_ticket_created", "ticket_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("log_"))
     ticket_id: Mapped[str] = mapped_column(
@@ -302,12 +350,17 @@ class TicketAssignmentLog(Base):
     from_user_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("users.id"), nullable=True)
     to_user_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("users.id"), nullable=True)
     receiver_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    detail: Mapped[str] = mapped_column(Text, default="", server_default=text("''"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class KnowledgeDoc(Base):
-    """Manuals (Wiki links only) and sanitized Q&As derived from resolved tickets."""
+    """Manuals (Wiki links only) and Q&As derived from resolved tickets.
+
+    Unapproved edits to published docs live in ``pending_*`` columns (review #08).
+    """
 
     __tablename__ = "knowledge_docs"
     __table_args__ = (
@@ -347,24 +400,34 @@ class KnowledgeDoc(Base):
     doc_type: Mapped[str] = mapped_column(String(16), nullable=False)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     title_key: Mapped[str] = mapped_column(String(300), nullable=False)
-    body: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    body: Mapped[str] = mapped_column(Text, default="", server_default=text("''"), nullable=False)
     wiki_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     wiki_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    tags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    pending_title: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    pending_body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_wiki_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_pending_revision: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    tags_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
     author_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     published_by_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("users.id"), nullable=True)
-    is_published: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     first_published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    doc_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    doc_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
     source_ticket_id: Mapped[str | None] = mapped_column(
         String(32), ForeignKey("tickets.id", ondelete="SET NULL"), nullable=True
     )
-    source_acl_json: Mapped[str] = mapped_column(Text, default='{"scope": "public"}', nullable=False)
-    permission_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    is_seed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    source_acl_json: Mapped[str] = mapped_column(
+        Text, default='{"scope": "public"}', server_default=text('\'{"scope": "public"}\''), nullable=False
+    )
+    permission_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    is_seed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now(), nullable=False
     )
 
 
@@ -400,7 +463,9 @@ class PointLedger(Base):
     ref_id: Mapped[str] = mapped_column(String(64), nullable=False)
     score: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[str] = mapped_column(String(256), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class OutboxEvent(Base):
@@ -428,11 +493,15 @@ class OutboxEvent(Base):
     round_no: Mapped[int] = mapped_column(Integer, nullable=False)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     recipient_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
-    payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
-    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
-    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", server_default=text("'{}'"), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", server_default=text("'pending'"), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -448,6 +517,7 @@ class Notification(Base):
             "recipient_id",
             name="uq_notification_dedup",
         ),
+        Index("idx_notifications_recipient_read", "recipient_id", "is_read", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ntf_"))
@@ -458,6 +528,8 @@ class Notification(Base):
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     recipient_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
-    body: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    body: Mapped[str] = mapped_column(Text, default="", server_default=text("''"), nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )

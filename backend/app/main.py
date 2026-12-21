@@ -1,21 +1,40 @@
-"""TeamChat FastAPI application entrypoint."""
+"""TeamChat FastAPI application entrypoint.
+
+注意：运行时已完全移除自动建表 / 删表 / 建扩展（DDL）逻辑。
+内网与生产部署前请由 DBA 执行 ``sql/schema_postgresql.sql``（或 Alembic ``upgrade head``）。
+"""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 
 from app.core.config import get_settings
 from app.core.database import (
-    Base,
-    ensure_postgres_extensions_and_sequences_sync,
     get_engine,
     session_scope,
     sync_postgres_sequences,
 )
 from app.core.storage import check_storage_health, clear_all_blobs
+from app.models import (
+    AIGeneration,
+    Attachment,
+    KnowledgeDoc,
+    Notification,
+    OutboxEvent,
+    PointLedger,
+    ResponsibilityGroup,
+    ResponsibilityModule,
+    SystemSetting,
+    Ticket,
+    TicketAssignmentLog,
+    TicketHelper,
+    TicketMessage,
+    TicketTransfer,
+    User,
+)
 from app.modules.ai import service as ai_service
 from app.modules.attachments.router import router as attachments_router
 from app.modules.auth.router import router as auth_router
@@ -26,14 +45,29 @@ from app.modules.points.router import router as points_router
 from app.modules.tickets.router import router as tickets_router
 from app.seed import seed_database
 
+# 按外键逆序清空业务表（纯 DML，不触发 DROP / CREATE DDL）
+_RESET_DELETE_ORDER = (
+    Notification,
+    OutboxEvent,
+    PointLedger,
+    KnowledgeDoc,
+    TicketAssignmentLog,
+    TicketTransfer,
+    Attachment,
+    TicketMessage,
+    AIGeneration,
+    TicketHelper,
+    Ticket,
+    SystemSetting,
+    ResponsibilityModule,
+    ResponsibilityGroup,
+    User,
+)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
-    engine = get_engine()
-    async with engine.begin() as conn:
-        await conn.run_sync(ensure_postgres_extensions_and_sequences_sync)
-        await conn.run_sync(Base.metadata.create_all)
     if settings.auto_seed:
         async with session_scope() as db:
             await seed_database(db)
@@ -99,17 +133,19 @@ def create_app() -> FastAPI:
 
     @app.post("/api/demo/reset", tags=["system"])
     async def demo_reset() -> dict:
-        if not settings.allow_demo_auth:
+        if not settings.allow_demo_auth or settings.env == "production":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="仅演示/开发环境允许重置数据",
+                detail="仅非生产演示环境允许重置数据",
             )
-        engine = get_engine()
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.run_sync(ensure_postgres_extensions_and_sequences_sync)
-            await conn.run_sync(Base.metadata.create_all)
-        clear_all_blobs()
+        async with session_scope() as db:
+            att_keys = list(
+                (await db.execute(select(Attachment.storage_key))).scalars().all()
+            )
+            for model in _RESET_DELETE_ORDER:
+                await db.execute(delete(model))
+            await db.commit()
+        clear_all_blobs(only_keys=att_keys)
         ai_service.circuit_breaker.reset()
         async with session_scope() as db:
             await seed_database(db)

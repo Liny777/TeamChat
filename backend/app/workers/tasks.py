@@ -203,6 +203,16 @@ async def run_escalation_tick(
             title=f"[升级分派] {ticket.id} 已转给你处理",
             body=reason,
         )
+        # Review #07: also notify duty officer when different from escalation recipient
+        if ticket.duty_user_id and ticket.duty_user_id != target.id:
+            await emit_event(
+                db,
+                ticket=ticket,
+                event_type="ticket_escalated_duty_notice",
+                recipient_id=ticket.duty_user_id,
+                title=f"[升级提醒] {ticket.id} 已升级给 {target.name}",
+                body=reason,
+            )
         escalated.append(
             {
                 "ticket_id": ticket.id,
@@ -256,10 +266,13 @@ async def process_outbox_batch(
             skipped_ids.append(ev.id)
             continue
 
+        # Review #07: without a configured external sender, NEVER mark events as 'sent'
+        if sender is None:
+            continue
+
         ev.attempts += 1
         try:
-            if sender is not None:
-                await sender(ev)
+            await sender(ev)
             ev.status = "sent"
             ev.sent_at = now
             sent_ids.append(ev.id)

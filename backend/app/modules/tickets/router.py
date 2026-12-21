@@ -1,7 +1,7 @@
-"""Tickets API router."""
+"""Tickets API router with visibility enforcement (#03), pagination (#10), and AI handoff (#11)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +15,8 @@ router = APIRouter(prefix="/api", tags=["tickets"])
 
 
 class CreateTicketRequest(BaseModel):
-    title: str = Field(..., min_length=1, max_length=300)
-    content: str | None = None
+    title: str = Field(..., min_length=1, max_length=4000)
+    content: str | None = Field(default=None, max_length=4000)
     module_id: str | None = None
     client_request_id: str | None = None
     attachment_ids: list[str] = Field(default_factory=list)
@@ -27,8 +27,14 @@ class VersionRequest(BaseModel):
     expected_version: int | None = None
 
 
+class HandoffRequest(BaseModel):
+    note: str = ""
+    attachment_ids: list[str] = Field(default_factory=list)
+    expected_version: int | None = None
+
+
 class PostMessageRequest(BaseModel):
-    content: str = Field(..., min_length=1)
+    content: str = ""
     is_human_answer: bool = False
     attachment_ids: list[str] = Field(default_factory=list)
     expected_version: int | None = None
@@ -36,6 +42,7 @@ class PostMessageRequest(BaseModel):
 
 class ReopenRequest(BaseModel):
     note: str = ""
+    attachment_ids: list[str] = Field(default_factory=list)
     expected_version: int | None = None
 
 
@@ -46,8 +53,14 @@ class AssignRequest(BaseModel):
     expected_version: int | None = None
 
 
+class BatchAssignItem(BaseModel):
+    ticket_id: str
+    expected_version: int | None = None
+
+
 class BatchAssignRequest(BaseModel):
-    ticket_ids: list[str] = Field(..., min_length=1)
+    ticket_ids: list[str] = Field(default_factory=list)
+    items: list[BatchAssignItem] = Field(default_factory=list)
     module_id: str | None = None
     handler_id: str | None = None
     note: str = ""
@@ -70,6 +83,8 @@ async def list_tickets(
     routing_source: str | None = Query(default=None),
     triage_only: bool = Query(default=False),
     include_details: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     viewer: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -86,11 +101,20 @@ async def list_tickets(
             Ticket.status == "pending_accept",
         )
     rows = (await db.execute(stmt)).scalars().all()
-    items = [
-        await service.serialize_ticket(db, t, viewer=viewer, include_details=include_details)
-        for t in rows
-    ]
-    return {"items": items}
+    visible = await service.serialize_tickets_batch(
+        db,
+        rows,
+        viewer=viewer,
+        include_details=include_details,
+        enforce_visibility=True,
+    )
+    total = len(visible)
+    return {
+        "items": visible[offset : offset + limit],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.post("/tickets", status_code=status.HTTP_201_CREATED)
@@ -124,9 +148,27 @@ async def get_ticket(
 ) -> dict:
     ticket = await db.get(Ticket, ticket_id)
     if ticket is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="工单不存在")
+    if not await service.can_view_ticket(db, viewer, ticket):
+        raise HTTPException(status_code=403, detail="无权查看该原始会话")
     return await service.serialize_ticket(db, ticket, viewer=viewer, include_details=True)
+
+
+@router.post("/tickets/{ticket_id}/handoff")
+async def handoff_ticket(
+    ticket_id: str,
+    payload: HandoffRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.handoff_ai_ticket(
+        db,
+        ticket_id,
+        actor=user,
+        note=payload.note if payload else "",
+        attachment_ids=payload.attachment_ids if payload else [],
+        expected_version=payload.expected_version if payload else None,
+    )
 
 
 @router.post("/tickets/{ticket_id}/accept")
@@ -189,6 +231,7 @@ async def reopen_ticket(
         ticket_id,
         actor=user,
         note=payload.note if payload else "",
+        attachment_ids=payload.attachment_ids if payload else [],
         expected_version=payload.expected_version if payload else None,
     )
 
@@ -217,10 +260,13 @@ async def admin_batch_assign(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    if not payload.ticket_ids and not payload.items:
+        raise HTTPException(status_code=400, detail="请提供 ticket_ids 或 items")
     return await service.batch_assign_tickets(
         db,
         admin=admin,
         ticket_ids=payload.ticket_ids,
+        items=[it.model_dump() for it in payload.items] if payload.items else None,
         module_id=payload.module_id,
         target_user_ref=payload.handler_id,
         note=payload.note,

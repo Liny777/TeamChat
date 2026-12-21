@@ -276,3 +276,16 @@ async def seed_database(session: AsyncSession, now: datetime | None = None) -> b
 
     await session.commit()
     return True
+
+
+if __name__ == "__main__":
+    import asyncio
+    from app.core.database import session_scope, sync_postgres_sequences
+
+    async def _run() -> None:
+        async with session_scope() as db:
+            seeded = await seed_database(db)
+            await sync_postgres_sequences(db)
+            print("seeded" if seeded else "already seeded (skipped)")
+
+    asyncio.run(_run())

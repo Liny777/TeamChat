@@ -24,6 +24,12 @@ async def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setenv("TEAMCHAT_DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
     monkeypatch.setenv("TEAMCHAT_STORAGE_DIR", str(upload_dir))
+    # Review #01: explicitly disable external S3/MinIO & Redis during tests!
+    monkeypatch.setenv("TEAMCHAT_S3_ENDPOINT", "")
+    monkeypatch.setenv("TEAMCHAT_S3_ACCESS_KEY", "")
+    monkeypatch.setenv("TEAMCHAT_S3_SECRET_KEY", "")
+    monkeypatch.setenv("TEAMCHAT_REDIS_URL", "")
+    monkeypatch.setenv("TEAMCHAT_ENV", "test")
     monkeypatch.setenv("TEAMCHAT_AUTO_SEED", "false")
     monkeypatch.setenv("TEAMCHAT_ALLOW_DEMO_AUTH", "true")
     config_mod.get_settings.cache_clear()

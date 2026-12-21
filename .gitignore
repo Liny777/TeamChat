@@ -6,4 +6,5 @@ backend/.venv/
 *.pyc
 .pytest_cache/
 backend/.local_data/
+backend/.env
 *.db

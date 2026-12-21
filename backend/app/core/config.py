@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     app_name: str = "TeamChat API"
     env: str = "dev"
     allow_demo_auth: bool = True
+    trusted_auth_header: str | None = None
+    trusted_auth_secret: str | None = None
     database_url: str = f"sqlite+aiosqlite:///{(LOCAL_DATA_DIR / 'teamchat.db').as_posix()}"
     redis_url: str | None = None
     storage_dir: Path = LOCAL_DATA_DIR / "uploads"
@@ -28,6 +30,7 @@ class Settings(BaseSettings):
     s3_access_key: str | None = None
     s3_secret_key: str | None = None
     s3_bucket: str = "teamchat-attachments"
+    s3_key_prefix: str = "teamchat/"
     s3_region: str = "us-east-1"
     sandbox_uds_path: str = "/run/teamchat-sandbox/sandbox.sock"
 
@@ -38,7 +41,7 @@ class Settings(BaseSettings):
     ai_circuit_failure_threshold: int = 3
     ai_circuit_open_seconds: int = 60
 
-    auto_seed: bool = True
+    auto_seed: bool = False
 
 
 @lru_cache

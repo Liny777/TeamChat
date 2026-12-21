@@ -1,4 +1,4 @@
-"""Ticket lifecycle, atomic routing, transfers, escalation, and fallback triage service."""
+"""Ticket lifecycle, visibility RBAC, bulk serialization, AI-answered Option A, and batch assign."""
 from __future__ import annotations
 
 import json
@@ -63,6 +63,13 @@ async def _next_doc_id(db: AsyncSession) -> str:
     return f"D{(max(nums) if nums else 120) + 1}"
 
 
+async def _next_seq_no(db: AsyncSession, ticket_id: str) -> int:
+    res = await db.execute(
+        select(func.max(TicketMessage.seq_no)).where(TicketMessage.ticket_id == ticket_id)
+    )
+    return int(res.scalar_one() or 0) + 1
+
+
 async def _get_ticket_for_update(db: AsyncSession, ticket_id: str) -> Ticket | None:
     if is_postgres(db):
         stmt = select(Ticket).where(Ticket.id == ticket_id).with_for_update()
@@ -75,15 +82,14 @@ async def emit_event(
     *,
     ticket: Ticket,
     event_type: str,
-    recipient_id: str,
+    recipient_id: str | None,
     title: str,
     body: str,
     payload: dict | None = None,
 ) -> None:
-    """Write both an in-app Notification and a transactional OutboxEvent atomically.
-
-    Deduped on ``(ticket_id, round_no, event_type, recipient_id)`` (review #3).
-    """
+    """Write both an in-app Notification and a transactional OutboxEvent atomically."""
+    if not recipient_id:
+        return
     existing_ntf = (
         await db.execute(
             select(Notification.id).where(
@@ -147,6 +153,23 @@ def _check_expected_version(ticket: Ticket, expected_version: int | None) -> Non
         )
 
 
+def _derive_title(raw_title: str, raw_content: str | None) -> tuple[str, str]:
+    """Ensure title fits <= 300 chars while preserving full content (review #09)."""
+    title_in = (raw_title or "").strip()
+    content_in = (raw_content if raw_content is not None else title_in).strip()
+    if not title_in and not content_in:
+        raise HTTPException(status_code=400, detail="问题内容不能为空")
+    body = content_in or title_in
+    if not title_in:
+        title_in = body
+    first_line = title_in.splitlines()[0].strip() or title_in
+    if len(first_line) > 120:
+        short_title = first_line[:119] + "…"
+    else:
+        short_title = first_line
+    return short_title, body
+
+
 async def _active_load(db: AsyncSession, user_id: str) -> int:
     stmt = select(func.count(Ticket.id)).where(
         Ticket.handler_id == user_id,
@@ -172,7 +195,6 @@ async def _pick_fallback_user(
         u = user_map.get(uid)
         if u and u.is_active and u.id not in exclude_ids:
             return u
-    # Absolute safety net: pick any active admin/staff not excluded
     fallback = (
         await db.execute(
             select(User)
@@ -198,7 +220,8 @@ async def _pick_module_handler(
 ) -> tuple[User, str, str, str]:
     """Select handler for a module under ordered user-row lock.
 
-    Returns ``(handler_user, receiver_role, next_action, reason_detail)``.
+    Review #04 fix: only route to backup when ``p_load >= overload_threshold``
+    AND ``b_load < p_load`` so backups never accumulate unbounded load (e.g. 3:10).
     """
     candidates = [
         mod.owner_id,
@@ -222,11 +245,18 @@ async def _pick_module_handler(
             return primary, "primary", "escalate_backup", f"按责任田派给主责 {primary.name}（在手 {p_load} 单）"
         if backup_ok and backup is not None:
             b_load = await _active_load(db, backup.id)
+            if b_load < p_load:
+                return (
+                    backup,
+                    "backup",
+                    "escalate_owner",
+                    f"主责 {primary.name} 在手 {p_load} 单达阈值 {settings.overload_threshold} 且备份更空闲（{b_load} 单），直派备份 {backup.name}",
+                )
             return (
-                backup,
-                "backup",
-                "escalate_owner",
-                f"主责 {primary.name} 在手 {p_load} 单达阈值 {settings.overload_threshold}，直派备份 {backup.name}（在手 {b_load} 单）",
+                primary,
+                "primary",
+                "escalate_backup",
+                f"主责 {primary.name}（{p_load} 单）与备份 {backup.name}（{b_load} 单）均较高，仍派给主责保持均衡",
             )
         return primary, "primary", "escalate_owner", f"主责 {primary.name} 负载较高但备份不可用，仍派给主责"
 
@@ -262,37 +292,21 @@ async def _bind_attachments(
         seen.add(att_id)
         att = await db.get(Attachment, att_id)
         if att is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"附件不存在：{att_id}",
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"附件不存在：{att_id}")
         if att.uploader_id != uploader_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="不能绑定他人上传的暂存截图",
-            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="不能绑定他人上传的暂存截图")
         if att.message_id is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="截图已绑定到其他消息，请重新上传",
-            )
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="截图已绑定到其他消息，请重新上传")
         exp = _as_utc(att.expires_at)
         if exp is not None and exp < now:
-            raise HTTPException(
-                status_code=status.HTTP_410_GONE,
-                detail="暂存截图已过期，请重新上传",
-            )
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="暂存截图已过期，请重新上传")
         att.ticket_id = ticket_id
         att.message_id = message_id
         bound.append(att)
     return bound
 
 
-async def _cancel_pending_transfers(
-    db: AsyncSession,
-    ticket_id: str,
-    now: datetime,
-) -> int:
+async def _cancel_pending_transfers(db: AsyncSession, ticket_id: str, now: datetime) -> int:
     rows = (
         await db.execute(
             select(TicketTransfer).where(
@@ -307,20 +321,69 @@ async def _cancel_pending_transfers(
     return len(rows)
 
 
-async def _compute_next_station_label(
-    db: AsyncSession,
+def _ticket_visible_to(
+    user: User,
     ticket: Ticket,
+    *,
+    helper_ids: set[str],
+    mod: ResponsibilityModule | None,
+    pending_transfer: TicketTransfer | None,
+) -> bool:
+    """Unified authorization predicate for raw tickets/messages (review #03)."""
+    if user.is_admin:
+        return True
+    if user.id in {ticket.author_id, ticket.handler_id, ticket.duty_user_id}:
+        return True
+    if user.id in helper_ids:
+        return True
+    if mod is not None and user.id in {mod.owner_id, mod.backup_id}:
+        return True
+    if pending_transfer is not None and user.id == pending_transfer.to_user_id:
+        return True
+    return False
+
+
+async def can_view_ticket(db: AsyncSession, user: User, ticket: Ticket) -> bool:
+    if user.is_admin or user.id in {ticket.author_id, ticket.handler_id, ticket.duty_user_id}:
+        return True
+    helper_hit = (
+        await db.execute(
+            select(TicketHelper.id).where(
+                TicketHelper.ticket_id == ticket.id,
+                TicketHelper.user_id == user.id,
+            )
+        )
+    ).first()
+    if helper_hit is not None:
+        return True
+    if ticket.module_id:
+        mod = await db.get(ResponsibilityModule, ticket.module_id)
+        if mod and user.id in {mod.owner_id, mod.backup_id}:
+            return True
+    trf_hit = (
+        await db.execute(
+            select(TicketTransfer.id).where(
+                TicketTransfer.ticket_id == ticket.id,
+                TicketTransfer.status == "pending",
+                TicketTransfer.to_user_id == user.id,
+            )
+        )
+    ).first()
+    return trf_hit is not None
+
+
+def _compute_next_station_label(
+    ticket: Ticket,
+    mod: ResponsibilityModule | None,
     settings: SystemSetting,
     users: dict[str, User],
 ) -> str | None:
     if ticket.status != "pending_accept":
         return None
-    if ticket.receiver_role == "primary" and ticket.module_id:
-        mod = await db.get(ResponsibilityModule, ticket.module_id)
-        if mod and mod.backup_id != ticket.author_id:
-            bu = users.get(mod.backup_id)
-            if bu and bu.is_active:
-                return f"备份：{bu.name}"
+    if ticket.receiver_role == "primary" and mod and mod.backup_id != ticket.author_id:
+        bu = users.get(mod.backup_id)
+        if bu and bu.is_active:
+            return f"备份：{bu.name}"
     if ticket.receiver_role in {"primary", "backup", "duty"}:
         owner = users.get(settings.escalation_owner_id)
         if owner and owner.id != ticket.handler_id:
@@ -330,6 +393,235 @@ async def _compute_next_station_label(
     return "最终负责人（仅突出提醒与手工协调）"
 
 
+async def serialize_tickets_batch(
+    db: AsyncSession,
+    tickets: list[Ticket],
+    *,
+    viewer: User | None = None,
+    include_details: bool = False,
+    enforce_visibility: bool = False,
+) -> list[dict]:
+    """Bulk serializer avoiding N+1 queries (review #10)."""
+    if not tickets:
+        return []
+
+    tids = [t.id for t in tickets]
+    settings = await get_settings_row(db)
+    users = {u.id: u for u in (await db.execute(select(User))).scalars().all()}
+    mod_ids = sorted({t.module_id for t in tickets if t.module_id})
+    mods: dict[str, ResponsibilityModule] = {}
+    if mod_ids:
+        mods = {
+            m.id: m
+            for m in (
+                await db.execute(select(ResponsibilityModule).where(ResponsibilityModule.id.in_(mod_ids)))
+            ).scalars().all()
+        }
+
+    helpers_by_tid: dict[str, list[str]] = {}
+    for h in (await db.execute(select(TicketHelper).where(TicketHelper.ticket_id.in_(tids)))).scalars().all():
+        helpers_by_tid.setdefault(h.ticket_id, []).append(h.user_id)
+
+    trf_by_tid: dict[str, TicketTransfer] = {}
+    for trf in (
+        await db.execute(
+            select(TicketTransfer).where(
+                TicketTransfer.ticket_id.in_(tids),
+                TicketTransfer.status == "pending",
+            )
+        )
+    ).scalars().all():
+        trf_by_tid[trf.ticket_id] = trf
+
+    draft_by_tid: dict[str, str] = {}
+    for d in (
+        await db.execute(
+            select(KnowledgeDoc.id, KnowledgeDoc.source_ticket_id).where(
+                KnowledgeDoc.source_ticket_id.in_(tids)
+            )
+        )
+    ).all():
+        if d[1]:
+            draft_by_tid[d[1]] = d[0]
+
+    msgs_by_tid: dict[str, list[TicketMessage]] = {}
+    atts_by_msg: dict[str, list[Attachment]] = {}
+    logs_by_tid: dict[str, list[TicketAssignmentLog]] = {}
+    aig_by_tid: dict[str, list[AIGeneration]] = {}
+
+    if include_details:
+        for m in (
+            await db.execute(
+                select(TicketMessage)
+                .where(TicketMessage.ticket_id.in_(tids))
+                .order_by(TicketMessage.seq_no, TicketMessage.created_at, TicketMessage.id)
+            )
+        ).scalars().all():
+            msgs_by_tid.setdefault(m.ticket_id, []).append(m)
+
+        for a in (await db.execute(select(Attachment).where(Attachment.ticket_id.in_(tids)))).scalars().all():
+            if a.message_id:
+                atts_by_msg.setdefault(a.message_id, []).append(a)
+
+        for lg in (
+            await db.execute(
+                select(TicketAssignmentLog)
+                .where(TicketAssignmentLog.ticket_id.in_(tids))
+                .order_by(TicketAssignmentLog.created_at, TicketAssignmentLog.id)
+            )
+        ).scalars().all():
+            logs_by_tid.setdefault(lg.ticket_id, []).append(lg)
+
+        for g in (
+            await db.execute(
+                select(AIGeneration)
+                .where(AIGeneration.ticket_id.in_(tids))
+                .order_by(AIGeneration.created_at.desc())
+            )
+        ).scalars().all():
+            aig_by_tid.setdefault(g.ticket_id, []).append(g)
+
+    now = utcnow()
+    results: list[dict] = []
+    for ticket in tickets:
+        mod = mods.get(ticket.module_id) if ticket.module_id else None
+        helper_ids = helpers_by_tid.get(ticket.id, [])
+        helper_set = set(helper_ids)
+        pending_transfer = trf_by_tid.get(ticket.id)
+
+        if enforce_visibility and viewer is not None:
+            if not _ticket_visible_to(
+                viewer, ticket, helper_ids=helper_set, mod=mod, pending_transfer=pending_transfer
+            ):
+                continue
+
+        due_at = _as_utc(ticket.due_at)
+        is_overdue_waiting = bool(
+            ticket.status == "pending_accept" and due_at is not None and due_at <= now
+        )
+        item: dict = {
+            "id": ticket.id,
+            "client_request_id": ticket.client_request_id,
+            "module_id": ticket.module_id,
+            "module_title": mod.title if mod else None,
+            "title": ticket.title,
+            "author_id": ticket.author_id,
+            "author_name": users[ticket.author_id].name if ticket.author_id in users else ticket.author_id,
+            "handler_id": ticket.handler_id,
+            "handler_name": (
+                users[ticket.handler_id].name
+                if ticket.handler_id and ticket.handler_id in users
+                else ticket.handler_id
+            ),
+            "duty_user_id": ticket.duty_user_id,
+            "duty_user_name": users[ticket.duty_user_id].name if ticket.duty_user_id in users else ticket.duty_user_id,
+            "status": ticket.status,
+            "receiver_role": ticket.receiver_role,
+            "routing_source": ticket.routing_source,
+            "next_action": ticket.next_action,
+            "next_station": _compute_next_station_label(ticket, mod, settings, users),
+            "ai_status": ticket.ai_status,
+            "round_no": ticket.round_no,
+            "version": ticket.version,
+            "assigned_at": _as_utc(ticket.assigned_at).isoformat() if ticket.assigned_at else None,
+            "due_at": due_at.isoformat() if due_at else None,
+            "is_overdue_waiting": is_overdue_waiting,
+            "resolved_at": _as_utc(ticket.resolved_at).isoformat() if ticket.resolved_at else None,
+            "created_at": _as_utc(ticket.created_at).isoformat() if ticket.created_at else None,
+            "last_activity_at": _as_utc(ticket.last_activity_at).isoformat() if ticket.last_activity_at else None,
+            "qa_draft_id": draft_by_tid.get(ticket.id),
+            "helpers": [
+                {"id": uid, "name": users[uid].name if uid in users else uid}
+                for uid in helper_ids
+            ],
+            "pending_transfer": (
+                {
+                    "id": pending_transfer.id,
+                    "from_user_id": pending_transfer.from_user_id,
+                    "from_user_name": users[pending_transfer.from_user_id].name
+                    if pending_transfer.from_user_id in users
+                    else pending_transfer.from_user_id,
+                    "to_user_id": pending_transfer.to_user_id,
+                    "to_user_name": users[pending_transfer.to_user_id].name
+                    if pending_transfer.to_user_id in users
+                    else pending_transfer.to_user_id,
+                    "note": pending_transfer.note,
+                    "status": pending_transfer.status,
+                }
+                if pending_transfer
+                else None
+            ),
+        }
+
+        if include_details:
+            can_see_atts = (
+                True
+                if viewer is None
+                else _ticket_visible_to(
+                    viewer, ticket, helper_ids=helper_set, mod=mod, pending_transfer=pending_transfer
+                )
+            )
+            item["messages"] = [
+                {
+                    "id": m.id,
+                    "seq_no": m.seq_no,
+                    "author_id": m.author_id,
+                    "author_name": (
+                        "AI 助手"
+                        if m.is_ai
+                        else (users[m.author_id].name if m.author_id in users else m.author_id)
+                    ),
+                    "content": m.content,
+                    "is_human_answer": m.is_human_answer,
+                    "is_ai": m.is_ai,
+                    "attachments": (
+                        [
+                            {
+                                "id": a.id,
+                                "filename": a.filename,
+                                "content_type": a.content_type,
+                                "size_bytes": a.size_bytes,
+                                "url": f"/api/attachments/{a.id}",
+                            }
+                            for a in atts_by_msg.get(m.id, [])
+                        ]
+                        if can_see_atts
+                        else []
+                    ),
+                    "created_at": _as_utc(m.created_at).isoformat() if m.created_at else None,
+                }
+                for m in msgs_by_tid.get(ticket.id, [])
+            ]
+            item["logs"] = [
+                {
+                    "id": lg.id,
+                    "round_no": lg.round_no,
+                    "action": lg.action,
+                    "actor_name": users[lg.actor_id].name if lg.actor_id in users else None,
+                    "from_name": users[lg.from_user_id].name if lg.from_user_id in users else None,
+                    "to_name": users[lg.to_user_id].name if lg.to_user_id in users else None,
+                    "receiver_role": lg.receiver_role,
+                    "detail": lg.detail,
+                    "created_at": _as_utc(lg.created_at).isoformat() if lg.created_at else None,
+                }
+                for lg in logs_by_tid.get(ticket.id, [])
+            ]
+            item["ai_generations"] = [
+                {
+                    "id": g.id,
+                    "status": g.status,
+                    "predicted_module_id": g.predicted_module_id,
+                    "confidence": g.confidence,
+                    "citations": json.loads(g.citations_json or "[]"),
+                    "error_message": g.error_message,
+                }
+                for g in aig_by_tid.get(ticket.id, [])
+            ]
+
+        results.append(item)
+    return results
+
+
 async def serialize_ticket(
     db: AsyncSession,
     ticket: Ticket,
@@ -337,187 +629,10 @@ async def serialize_ticket(
     viewer: User | None = None,
     include_details: bool = True,
 ) -> dict:
-    settings = await get_settings_row(db)
-    users = {u.id: u for u in (await db.execute(select(User))).scalars().all()}
-    mod = await db.get(ResponsibilityModule, ticket.module_id) if ticket.module_id else None
-    now = utcnow()
-    due_at = _as_utc(ticket.due_at)
-    is_overdue_waiting = bool(
-        ticket.status == "pending_accept" and due_at is not None and due_at <= now
+    rows = await serialize_tickets_batch(
+        db, [ticket], viewer=viewer, include_details=include_details, enforce_visibility=False
     )
-
-    helper_rows = (
-        await db.execute(
-            select(TicketHelper).where(TicketHelper.ticket_id == ticket.id)
-        )
-    ).scalars().all()
-    helper_ids = [h.user_id for h in helper_rows]
-
-    pending_transfer = (
-        await db.execute(
-            select(TicketTransfer).where(
-                TicketTransfer.ticket_id == ticket.id,
-                TicketTransfer.status == "pending",
-            )
-        )
-    ).scalar_one_or_none()
-
-    next_station = await _compute_next_station_label(db, ticket, settings, users)
-
-    data: dict = {
-        "id": ticket.id,
-        "client_request_id": ticket.client_request_id,
-        "module_id": ticket.module_id,
-        "module_title": mod.title if mod else None,
-        "title": ticket.title,
-        "author_id": ticket.author_id,
-        "author_name": users[ticket.author_id].name if ticket.author_id in users else ticket.author_id,
-        "handler_id": ticket.handler_id,
-        "handler_name": users[ticket.handler_id].name if ticket.handler_id in users else ticket.handler_id,
-        "duty_user_id": ticket.duty_user_id,
-        "duty_user_name": users[ticket.duty_user_id].name if ticket.duty_user_id in users else ticket.duty_user_id,
-        "status": ticket.status,
-        "receiver_role": ticket.receiver_role,
-        "routing_source": ticket.routing_source,
-        "next_action": ticket.next_action,
-        "next_station": next_station,
-        "ai_status": ticket.ai_status,
-        "round_no": ticket.round_no,
-        "version": ticket.version,
-        "assigned_at": _as_utc(ticket.assigned_at).isoformat() if ticket.assigned_at else None,
-        "due_at": due_at.isoformat() if due_at else None,
-        "is_overdue_waiting": is_overdue_waiting,
-        "resolved_at": _as_utc(ticket.resolved_at).isoformat() if ticket.resolved_at else None,
-        "created_at": _as_utc(ticket.created_at).isoformat() if ticket.created_at else None,
-        "helpers": [
-            {"id": uid, "name": users[uid].name if uid in users else uid}
-            for uid in helper_ids
-        ],
-        "pending_transfer": (
-            {
-                "id": pending_transfer.id,
-                "from_user_id": pending_transfer.from_user_id,
-                "from_user_name": users[pending_transfer.from_user_id].name
-                if pending_transfer.from_user_id in users
-                else pending_transfer.from_user_id,
-                "to_user_id": pending_transfer.to_user_id,
-                "to_user_name": users[pending_transfer.to_user_id].name
-                if pending_transfer.to_user_id in users
-                else pending_transfer.to_user_id,
-                "note": pending_transfer.note,
-                "status": pending_transfer.status,
-            }
-            if pending_transfer
-            else None
-        ),
-    }
-
-    if include_details:
-        msgs = (
-            await db.execute(
-                select(TicketMessage)
-                .where(TicketMessage.ticket_id == ticket.id)
-                .order_by(TicketMessage.created_at, TicketMessage.id)
-            )
-        ).scalars().all()
-        atts = (
-            await db.execute(
-                select(Attachment).where(Attachment.ticket_id == ticket.id)
-            )
-        ).scalars().all()
-        atts_by_msg: dict[str, list[dict]] = {}
-        # Check attachment visibility per Policy ①
-        can_see_atts = False
-        if viewer is None:
-            can_see_atts = True
-        elif viewer.is_admin or viewer.id in {ticket.author_id, ticket.handler_id, ticket.duty_user_id}:
-            can_see_atts = True
-        elif viewer.id in helper_ids:
-            can_see_atts = True
-        elif mod and viewer.id in {mod.owner_id, mod.backup_id}:
-            can_see_atts = True
-        elif pending_transfer and viewer.id == pending_transfer.to_user_id:
-            can_see_atts = True
-
-        if can_see_atts:
-            for a in atts:
-                if a.message_id:
-                    atts_by_msg.setdefault(a.message_id, []).append(
-                        {
-                            "id": a.id,
-                            "filename": a.filename,
-                            "content_type": a.content_type,
-                            "size_bytes": a.size_bytes,
-                            "url": f"/api/attachments/{a.id}",
-                        }
-                    )
-
-        data["messages"] = [
-            {
-                "id": m.id,
-                "author_id": m.author_id,
-                "author_name": (
-                    "AI 助手"
-                    if m.is_ai
-                    else (users[m.author_id].name if m.author_id in users else m.author_id)
-                ),
-                "content": m.content,
-                "is_human_answer": m.is_human_answer,
-                "is_ai": m.is_ai,
-                "attachments": atts_by_msg.get(m.id, []),
-                "created_at": _as_utc(m.created_at).isoformat() if m.created_at else None,
-            }
-            for m in msgs
-        ]
-
-        logs = (
-            await db.execute(
-                select(TicketAssignmentLog)
-                .where(TicketAssignmentLog.ticket_id == ticket.id)
-                .order_by(TicketAssignmentLog.created_at, TicketAssignmentLog.id)
-            )
-        ).scalars().all()
-        data["logs"] = [
-            {
-                "id": lg.id,
-                "round_no": lg.round_no,
-                "action": lg.action,
-                "actor_name": users[lg.actor_id].name if lg.actor_id in users else None,
-                "from_name": users[lg.from_user_id].name if lg.from_user_id in users else None,
-                "to_name": users[lg.to_user_id].name if lg.to_user_id in users else None,
-                "receiver_role": lg.receiver_role,
-                "detail": lg.detail,
-                "created_at": _as_utc(lg.created_at).isoformat() if lg.created_at else None,
-            }
-            for lg in logs
-        ]
-
-        draft = (
-            await db.execute(
-                select(KnowledgeDoc).where(KnowledgeDoc.source_ticket_id == ticket.id)
-            )
-        ).scalar_one_or_none()
-        data["qa_draft_id"] = draft.id if draft else None
-
-        ai_gens = (
-            await db.execute(
-                select(AIGeneration)
-                .where(AIGeneration.ticket_id == ticket.id)
-                .order_by(AIGeneration.created_at.desc())
-            )
-        ).scalars().all()
-        data["ai_generations"] = [
-            {
-                "id": g.id,
-                "status": g.status,
-                "predicted_module_id": g.predicted_module_id,
-                "confidence": g.confidence,
-                "citations": json.loads(g.citations_json or "[]"),
-                "error_message": g.error_message,
-            }
-            for g in ai_gens
-        ]
-    return data
+    return rows[0]
 
 
 async def create_ticket(
@@ -531,9 +646,13 @@ async def create_ticket(
     attachment_ids: list[str] | None = None,
     ask_ai: bool = True,
 ) -> tuple[dict, bool]:
-    """Create a ticket idempotently with AI routing, load splitting, and outage fallback.
+    """Create a ticket idempotently with decoupled classification, AI search, and dispatch.
 
-    Returns ``(serialized_ticket, created_flag)``.
+    - Review #09: preserves full content while deriving concise <=120 char title.
+    - Review #11 (Option A): AI hit stays in ``ai_answered`` without premature human dispatch.
+      Module classification runs even when ``ask_ai=False``; AI search runs even when ``module_id`` is preset.
+    - Review #12: missing auto-classified module gracefully routes to duty/admin without 500.
+    - Review #15: assigns monotonic ``seq_no`` (1 = prompt, 2 = AI reply).
     """
     author_id = author.id
     req_id = (client_request_id or new_id("req_")).strip()
@@ -548,93 +667,135 @@ async def create_ticket(
     if existing is not None:
         return await serialize_ticket(db, existing, viewer=author), False
 
-    cleaned_title = title.strip()
-    if not cleaned_title:
-        raise HTTPException(status_code=400, detail="问题标题不能为空")
-    body_text = (content or cleaned_title).strip()
-
+    short_title, body_text = _derive_title(title, content)
     settings = await get_settings_row(db)
     now = utcnow()
-    due_at = now + timedelta(minutes=settings.escalate_minutes)
 
     resolved_module_id: str | None = None
     routing_source = "ai_classified"
     ai_status = "none"
     ai_result: ai_service.AIClassifyResult | None = None
     ai_error: str | None = None
+    degraded = False
 
     if module_id:
-        mod = await db.get(ResponsibilityModule, module_id)
-        if mod is None:
-            raise HTTPException(status_code=404, detail=f"责任田模块不存在：{module_id}")
-        resolved_module_id = mod.id
+        mod_check = await db.get(ResponsibilityModule, module_id)
+        if mod_check is None:
+            raise HTTPException(status_code=400, detail=f"所选责任田模块不存在：{module_id}")
+        resolved_module_id = mod_check.id
         routing_source = "user_selected"
-        ai_status = "skipped"
-    elif ask_ai:
-        if settings.ai_degrade_mode == "force_manual":
-            routing_source = "fallback_manual"
-            ai_status = "degraded"
-            ai_error = "管理员已开启强制手工分派模式"
-        elif ai_service.circuit_breaker.is_open():
-            routing_source = "fallback_manual"
-            ai_status = "degraded"
-            ai_error = "AI 模型熔断中（60s 自动恢复窗口），0 秒降级为待管理员手工分派"
-        else:
+
+    # Decoupled AI classification & knowledge search (review #11)
+    if settings.ai_degrade_mode == "force_manual" and resolved_module_id is None:
+        degraded = True
+        routing_source = "fallback_manual"
+        ai_status = "degraded"
+        ai_error = "管理员已开启强制手工分派模式"
+    elif ai_service.circuit_breaker.is_open() and resolved_module_id is None:
+        degraded = True
+        routing_source = "fallback_manual"
+        ai_status = "degraded"
+        ai_error = "AI 模型熔断中（60s 自动恢复窗口），0 秒降级为待管理员手工分派"
+    else:
+        if ask_ai:
             try:
-                ai_result = await ai_service.classify_and_answer(db, f"{cleaned_title}\n{body_text}")
+                ai_result = await ai_service.classify_and_answer(
+                    db,
+                    f"{short_title}\n{body_text}",
+                    preset_module_id=resolved_module_id,
+                )
                 ai_status = "completed"
-                if ai_result.module_id:
-                    resolved_module_id = ai_result.module_id
-                    routing_source = "ai_classified"
-                else:
-                    routing_source = "unknown_duty"
+                if resolved_module_id is None:
+                    if ai_result.module_id:
+                        resolved_module_id = ai_result.module_id
+                        routing_source = "ai_classified"
+                    else:
+                        routing_source = "unknown_duty"
             except ai_service.AIModelUnavailableError as exc:
-                routing_source = "fallback_manual"
+                degraded = resolved_module_id is None
                 ai_status = "degraded"
                 ai_error = f"AI 模型调用失败：{exc}"
-    else:
-        routing_source = "unknown_duty"
-        ai_status = "skipped"
+                if resolved_module_id is None:
+                    routing_source = "fallback_manual"
+        else:
+            # Manual mode: still classify module if user didn't pick one!
+            ai_status = "skipped"
+            if resolved_module_id is None:
+                try:
+                    predicted = await ai_service.classify_module(db, f"{short_title}\n{body_text}")
+                    if predicted:
+                        resolved_module_id = predicted
+                        routing_source = "ai_classified"
+                    else:
+                        routing_source = "unknown_duty"
+                except ai_service.AIModelUnavailableError as exc:
+                    degraded = True
+                    routing_source = "fallback_manual"
+                    ai_status = "degraded"
+                    ai_error = f"AI 分类失败：{exc}"
 
-    # Decide handler based on routing result
-    if routing_source == "fallback_manual":
-        handler = await _pick_fallback_user(db, settings, exclude_ids={author.id})
-        # Prefer escalation_owner (admin) for admin triage
+    # Verify resolved_module_id exists in DB (defensive guard for review #12)
+    resolved_mod: ResponsibilityModule | None = None
+    if resolved_module_id is not None:
+        resolved_mod = await db.get(ResponsibilityModule, resolved_module_id)
+        if resolved_mod is None:
+            resolved_module_id = None
+            routing_source = "unknown_duty"
+
+    # Decide initial status & dispatch (Option A: AI hit stays in ai_answered!)
+    ai_hit = bool(ask_ai and ai_result is not None and ai_result.answer_text)
+    if ai_hit:
+        ticket_status = "ai_answered"
+        handler_id: str | None = None
+        receiver_role = "none"
+        next_action = "user_confirm_or_handoff"
+        due_at: datetime | None = None
+        route_detail = "AI 已命中已发布知识，暂未派发人工；用户确认未解决可随时转人工"
+    elif degraded or routing_source == "fallback_manual":
+        handler = await _pick_fallback_user(db, settings, exclude_ids={author_id})
         esc_owner = await db.get(User, settings.escalation_owner_id)
-        if esc_owner and esc_owner.is_active and esc_owner.id != author.id:
+        if esc_owner and esc_owner.is_active and esc_owner.id != author_id:
             handler = esc_owner
+        ticket_status = "pending_accept"
+        handler_id = handler.id
         receiver_role = "admin_triage"
         next_action = "manual_reassign_only"
+        due_at = now + timedelta(minutes=settings.escalate_minutes)
         route_detail = f"AI 降级：{ai_error or '模型不可用'}，已 0 秒进入待管理员手工分派队列"
-    elif resolved_module_id is not None:
-        mod = await db.get(ResponsibilityModule, resolved_module_id)
-        assert mod is not None
+    elif resolved_mod is not None:
         handler, receiver_role, next_action, route_detail = await _pick_module_handler(
-            db, mod, settings, author_id=author.id
+            db, resolved_mod, settings, author_id=author_id
         )
+        ticket_status = "pending_accept"
+        handler_id = handler.id
+        due_at = now + timedelta(minutes=settings.escalate_minutes)
     else:
         duty = await db.get(User, settings.duty_user_id)
-        if duty and duty.is_active and duty.id != author.id:
-            handler = duty
+        if duty and duty.is_active and duty.id != author_id:
+            ticket_status = "pending_accept"
+            handler_id = duty.id
             receiver_role = "duty"
             next_action = "escalate_owner"
             route_detail = f"模块未知，派给当前值班人 {duty.name}"
         else:
-            handler = await _pick_fallback_user(db, settings, exclude_ids={author.id})
+            handler = await _pick_fallback_user(db, settings, exclude_ids={author_id})
+            ticket_status = "pending_accept"
+            handler_id = handler.id
             receiver_role = "escalation_final"
             next_action = "manual_reassign_only"
             route_detail = f"模块未知且值班人不可用，派给 {handler.name}"
+        due_at = now + timedelta(minutes=settings.escalate_minutes)
 
     ticket_id = await _next_ticket_id(db)
     ticket = Ticket(
         id=ticket_id,
         client_request_id=req_id,
         module_id=resolved_module_id,
-        title=cleaned_title,
-        author_id=author.id,
-        handler_id=handler.id,
+        title=short_title,
+        author_id=author_id,
+        handler_id=handler_id,
         duty_user_id=settings.duty_user_id,
-        status="pending_accept",
+        status=ticket_status,
         receiver_role=receiver_role,
         routing_source=routing_source,
         next_action=next_action,
@@ -666,7 +827,8 @@ async def create_ticket(
 
     first_msg = TicketMessage(
         ticket_id=ticket.id,
-        author_id=author.id,
+        seq_no=1,
+        author_id=author_id,
         content=body_text,
         is_human_answer=False,
         is_ai=False,
@@ -679,7 +841,7 @@ async def create_ticket(
         await _bind_attachments(
             db,
             attachment_ids=attachment_ids,
-            uploader_id=author.id,
+            uploader_id=author_id,
             ticket_id=ticket.id,
             message_id=first_msg.id,
             now=now,
@@ -702,6 +864,7 @@ async def create_ticket(
             db.add(
                 TicketMessage(
                     ticket_id=ticket.id,
+                    seq_no=2,
                     author_id=None,
                     content=ai_result.answer_text,
                     is_human_answer=False,
@@ -715,36 +878,125 @@ async def create_ticket(
         TicketAssignmentLog(
             ticket_id=ticket.id,
             round_no=1,
-            action="created",
-            actor_id=author.id,
-            to_user_id=handler.id,
+            action="ai_answered" if ai_hit else "created",
+            actor_id=author_id,
+            to_user_id=handler_id,
             receiver_role=receiver_role,
             detail=route_detail,
             created_at=now,
         )
     )
 
-    event_type = "admin_triage_required" if routing_source == "fallback_manual" else "ticket_assigned"
+    if not ai_hit and handler_id:
+        event_type = "admin_triage_required" if routing_source == "fallback_manual" else "ticket_assigned"
+        await emit_event(
+            db,
+            ticket=ticket,
+            event_type=event_type,
+            recipient_id=handler_id,
+            title=f"新工单 {ticket.id}：{ticket.title[:40]}",
+            body=route_detail,
+        )
+        if routing_source == "fallback_manual" and settings.duty_user_id != handler_id:
+            await emit_event(
+                db,
+                ticket=ticket,
+                event_type="admin_triage_duty_notice",
+                recipient_id=settings.duty_user_id,
+                title=f"[AI 降级] {ticket.id} 待管理员手工分派",
+                body=route_detail,
+            )
+
+    await db.commit()
+    return await serialize_ticket(db, ticket, viewer=author), True
+
+
+async def handoff_ai_ticket(
+    db: AsyncSession,
+    ticket_id: str,
+    *,
+    actor: User,
+    note: str = "",
+    attachment_ids: list[str] | None = None,
+    expected_version: int | None = None,
+) -> dict:
+    """User escalates an ``ai_answered`` ticket to human support (review #11 Option A)."""
+    ticket = await _get_ticket_for_update(db, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="工单不存在")
+    _check_expected_version(ticket, expected_version)
+    if actor.id != ticket.author_id and not actor.is_admin:
+        raise HTTPException(status_code=403, detail="仅提问者本人可发起转人工")
+    if ticket.status != "ai_answered":
+        raise HTTPException(status_code=409, detail=f"当前状态 ({ticket.status}) 不可发起 AI 转人工")
+
+    settings = await get_settings_row(db)
+    now = utcnow()
+    mod = await db.get(ResponsibilityModule, ticket.module_id) if ticket.module_id else None
+    if mod is not None:
+        handler, receiver_role, next_action, route_detail = await _pick_module_handler(
+            db, mod, settings, author_id=ticket.author_id
+        )
+    else:
+        handler = await _pick_fallback_user(db, settings, exclude_ids={ticket.author_id})
+        receiver_role = "duty" if handler.id == settings.duty_user_id else "escalation_final"
+        next_action = "escalate_owner" if receiver_role == "duty" else "manual_reassign_only"
+        route_detail = f"AI 未解决转人工，模块未知派给 {handler.name}"
+
+    ticket.handler_id = handler.id
+    ticket.status = "pending_accept"
+    ticket.receiver_role = receiver_role
+    ticket.next_action = next_action
+    ticket.assigned_at = now
+    ticket.due_at = now + timedelta(minutes=settings.escalate_minutes)
+    ticket.last_activity_at = now
+    ticket.version += 1
+
+    if note.strip() or attachment_ids:
+        seq = await _next_seq_no(db, ticket.id)
+        msg = TicketMessage(
+            ticket_id=ticket.id,
+            seq_no=seq,
+            author_id=actor.id,
+            content=note.strip() or "补充截图，请人工同事协助排查。",
+            is_human_answer=False,
+            is_ai=False,
+            created_at=now,
+        )
+        db.add(msg)
+        await db.flush()
+        if attachment_ids:
+            await _bind_attachments(
+                db,
+                attachment_ids=attachment_ids,
+                uploader_id=actor.id,
+                ticket_id=ticket.id,
+                message_id=msg.id,
+                now=now,
+            )
+
+    db.add(
+        TicketAssignmentLog(
+            ticket_id=ticket.id,
+            round_no=ticket.round_no,
+            action="handoff_human",
+            actor_id=actor.id,
+            to_user_id=handler.id,
+            receiver_role=receiver_role,
+            detail=f"用户转人工：{route_detail}",
+            created_at=now,
+        )
+    )
     await emit_event(
         db,
         ticket=ticket,
-        event_type=event_type,
+        event_type="ticket_assigned",
         recipient_id=handler.id,
         title=f"新工单 {ticket.id}：{ticket.title[:40]}",
         body=route_detail,
     )
-    if routing_source == "fallback_manual" and settings.duty_user_id != handler.id:
-        await emit_event(
-            db,
-            ticket=ticket,
-            event_type="admin_triage_duty_notice",
-            recipient_id=settings.duty_user_id,
-            title=f"[AI 降级] {ticket.id} 待管理员手工分派",
-            body=route_detail,
-        )
-
     await db.commit()
-    return await serialize_ticket(db, ticket, viewer=author), True
+    return await serialize_ticket(db, ticket, viewer=actor)
 
 
 async def accept_ticket(
@@ -811,9 +1063,10 @@ async def post_message(
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
 
-    text = content.strip()
-    if not text:
+    text_val = content.strip()
+    if not text_val and not attachment_ids:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
+    text_val = text_val or "补充截图"
 
     helper_ids = {
         h.user_id
@@ -836,7 +1089,6 @@ async def post_message(
             )
 
         cancelled = await _cancel_pending_transfers(db, ticket.id, now)
-
         existing_pts = (
             await db.execute(
                 select(PointLedger.id).where(
@@ -885,10 +1137,9 @@ async def post_message(
             event_type=f"ticket_answered_v{ticket.version}",
             recipient_id=ticket.author_id,
             title=f"{ticket.id} 收到来自 {actor.name} 的正式答复",
-            body=text[:120],
+            body=text_val[:120],
         )
     else:
-        # Regular follow-up comment: check participant/coordinator permission
         mod = await db.get(ResponsibilityModule, ticket.module_id) if ticket.module_id else None
         allowed = (
             actor.is_admin
@@ -900,10 +1151,44 @@ async def post_message(
             raise HTTPException(status_code=403, detail="无权向该工单发送消息")
         ticket.last_activity_at = now
 
+        # Review #06: author follow-up in pending_confirm atomically reopens to in_progress & notifies handler!
+        if actor.id == ticket.author_id and ticket.status == "pending_confirm":
+            ticket.status = "in_progress"
+            ticket.version += 1
+            db.add(
+                TicketAssignmentLog(
+                    ticket_id=ticket.id,
+                    round_no=ticket.round_no,
+                    action="reopened",
+                    actor_id=actor.id,
+                    detail=f"提问者追问反馈未解决，回到处理中：{text_val[:80]}",
+                    created_at=now,
+                )
+            )
+            await emit_event(
+                db,
+                ticket=ticket,
+                event_type=f"ticket_reopened_v{ticket.version}",
+                recipient_id=ticket.handler_id,
+                title=f"{ticket.id} 提问者追问反馈仍未解决",
+                body=text_val[:120],
+            )
+        elif actor.id == ticket.author_id and ticket.handler_id:
+            await emit_event(
+                db,
+                ticket=ticket,
+                event_type=f"ticket_followup_{new_id()}",
+                recipient_id=ticket.handler_id,
+                title=f"{ticket.id} 提问者补充新信息",
+                body=text_val[:120],
+            )
+
+    seq = await _next_seq_no(db, ticket.id)
     msg = TicketMessage(
         ticket_id=ticket.id,
+        seq_no=seq,
         author_id=actor.id,
-        content=text,
+        content=text_val,
         is_human_answer=is_human_answer,
         is_ai=False,
         created_at=now,
@@ -940,59 +1225,65 @@ async def resolve_ticket(
     _check_expected_version(ticket, expected_version)
     if actor.id != ticket.author_id:
         raise HTTPException(status_code=403, detail="仅提问者可以确认解决")
-    if ticket.status != "pending_confirm":
+    if ticket.status not in {"pending_confirm", "ai_answered"}:
         raise HTTPException(
             status_code=409,
-            detail=f"当前状态 ({ticket.status}) 不可确认解决，需先收到正式答复",
+            detail=f"当前状态 ({ticket.status}) 不可确认解决，需先收到 AI 或正式人工答复",
         )
 
     now = utcnow()
+    was_ai_answered = ticket.status == "ai_answered"
     ticket.status = "resolved"
     ticket.resolved_at = now
     ticket.last_activity_at = now
     ticket.version += 1
 
-    # Auto-create at most one sanitized QA draft WITHOUT any attachment references!
-    existing_draft = (
-        await db.execute(
-            select(KnowledgeDoc).where(KnowledgeDoc.source_ticket_id == ticket.id)
-        )
-    ).scalar_one_or_none()
-    if existing_draft is None:
-        answers = (
+    # Only generate a QA draft for human-answered tickets (never copy screenshots)
+    if not was_ai_answered:
+        existing_draft = (
             await db.execute(
-                select(TicketMessage)
-                .where(
-                    TicketMessage.ticket_id == ticket.id,
-                    TicketMessage.is_human_answer.is_(True),
+                select(KnowledgeDoc).where(KnowledgeDoc.source_ticket_id == ticket.id)
+            )
+        ).scalar_one_or_none()
+        if existing_draft is None:
+            answers = (
+                await db.execute(
+                    select(TicketMessage)
+                    .where(
+                        TicketMessage.ticket_id == ticket.id,
+                        TicketMessage.is_human_answer.is_(True),
+                    )
+                    .order_by(TicketMessage.seq_no, TicketMessage.created_at)
                 )
-                .order_by(TicketMessage.created_at)
+            ).scalars().all()
+            qa_body = "\n\n---\n\n".join(a.content for a in answers) if answers else ""
+            qa_author_id = (
+                answers[0].author_id
+                if answers and answers[0].author_id
+                else (ticket.handler_id or ticket.author_id)
             )
-        ).scalars().all()
-        qa_body = "\n\n---\n\n".join(a.content for a in answers) if answers else ""
-        qa_author_id = (answers[0].author_id if answers and answers[0].author_id else ticket.handler_id)
-        doc_id = await _next_doc_id(db)
-        db.add(
-            KnowledgeDoc(
-                id=doc_id,
-                module_id=ticket.module_id,
-                doc_type="qa",
-                title=ticket.title,
-                title_key=ticket.title.strip().lower(),
-                body=qa_body,
-                wiki_url=None,
-                wiki_key=None,
-                tags_json="[]",
-                author_id=qa_author_id,
-                is_published=False,
-                doc_version=1,
-                source_ticket_id=ticket.id,
-                source_acl_json='{"scope": "public"}',
-                permission_version=1,
-                created_at=now,
-                updated_at=now,
+            doc_id = await _next_doc_id(db)
+            db.add(
+                KnowledgeDoc(
+                    id=doc_id,
+                    module_id=ticket.module_id,
+                    doc_type="qa",
+                    title=ticket.title,
+                    title_key=ticket.title.strip().lower(),
+                    body=qa_body,
+                    wiki_url=None,
+                    wiki_key=None,
+                    tags_json="[]",
+                    author_id=qa_author_id,
+                    is_published=False,
+                    doc_version=1,
+                    source_ticket_id=ticket.id,
+                    source_acl_json='{"scope": "public"}',
+                    permission_version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
             )
-        )
 
     db.add(
         TicketAssignmentLog(
@@ -1000,7 +1291,11 @@ async def resolve_ticket(
             round_no=ticket.round_no,
             action="resolved",
             actor_id=actor.id,
-            detail="提问者确认已解决，已生成脱敏问答草稿（不含原图）",
+            detail=(
+                "提问者确认 AI 回答已解决，闭环归档"
+                if was_ai_answered
+                else "提问者确认已解决，已生成问答草稿（不含原图，发布前请人工检查文字敏感信息）"
+            ),
             created_at=now,
         )
     )
@@ -1014,8 +1309,10 @@ async def reopen_ticket(
     *,
     actor: User,
     note: str = "",
+    attachment_ids: list[str] | None = None,
     expected_version: int | None = None,
 ) -> dict:
+    """Reopen a ``pending_confirm`` ticket, binding any attached screenshots atomically (review #06)."""
     ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
@@ -1030,23 +1327,36 @@ async def reopen_ticket(
     ticket.last_activity_at = now
     ticket.version += 1
 
-    if note.strip():
-        db.add(
-            TicketMessage(
-                ticket_id=ticket.id,
-                author_id=actor.id,
-                content=note.strip(),
-                is_human_answer=False,
-                created_at=now,
-            )
+    msg_text = note.strip() or ("问题还没有解决，请查看补充截图。" if attachment_ids else "问题还没有解决，请帮我继续排查。")
+    seq = await _next_seq_no(db, ticket.id)
+    msg = TicketMessage(
+        ticket_id=ticket.id,
+        seq_no=seq,
+        author_id=actor.id,
+        content=msg_text,
+        is_human_answer=False,
+        created_at=now,
+    )
+    db.add(msg)
+    await db.flush()
+
+    if attachment_ids:
+        await _bind_attachments(
+            db,
+            attachment_ids=attachment_ids,
+            uploader_id=actor.id,
+            ticket_id=ticket.id,
+            message_id=msg.id,
+            now=now,
         )
+
     db.add(
         TicketAssignmentLog(
             ticket_id=ticket.id,
             round_no=ticket.round_no,
             action="reopened",
             actor_id=actor.id,
-            detail=f"提问者反馈仍未解决，回到处理中：{note.strip()[:80]}",
+            detail=f"提问者反馈仍未解决，回到处理中：{msg_text[:80]}",
             created_at=now,
         )
     )
@@ -1056,13 +1366,13 @@ async def reopen_ticket(
         event_type=f"ticket_reopened_v{ticket.version}",
         recipient_id=ticket.handler_id,
         title=f"{ticket.id} 提问者反馈仍未解决",
-        body=note.strip() or ticket.title,
+        body=msg_text[:120],
     )
     await db.commit()
     return await serialize_ticket(db, ticket, viewer=actor)
 
 
-async def assign_ticket(
+async def _assign_ticket_impl(
     db: AsyncSession,
     ticket_id: str,
     *,
@@ -1071,30 +1381,36 @@ async def assign_ticket(
     target_user_ref: str | None = None,
     note: str = "",
     expected_version: int | None = None,
-) -> dict:
-    """Explicit assign/reassign: resets status to ``pending_accept`` and restarts timer."""
+    require_pending_accept: bool = False,
+) -> Ticket:
+    """Validate EVERYTHING before mutating any column (review #05)."""
     ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     _check_expected_version(ticket, expected_version)
     if ticket.status == "resolved":
         raise HTTPException(status_code=409, detail="已解决工单不可改派")
+    if require_pending_accept and ticket.status != "pending_accept":
+        raise HTTPException(
+            status_code=409,
+            detail=f"批量改派仅支持待接单 (pending_accept) 工单，当前状态：{ticket.status}",
+        )
 
     allowed = actor.is_admin or actor.id in {ticket.duty_user_id, ticket.handler_id}
     if not allowed:
         raise HTTPException(status_code=403, detail="仅管理员、值班人或当前处理人可指定责任田/改派")
 
-    settings = await get_settings_row(db)
-    now = utcnow()
+    # Resolve & validate module BEFORE mutation
     mod: ResponsibilityModule | None = None
     if module_id is not None:
         mod = await db.get(ResponsibilityModule, module_id)
         if mod is None:
             raise HTTPException(status_code=404, detail=f"责任田模块不存在：{module_id}")
-        ticket.module_id = mod.id
     elif ticket.module_id:
         mod = await db.get(ResponsibilityModule, ticket.module_id)
 
+    settings = await get_settings_row(db)
+    # Resolve & validate target handler BEFORE mutation
     if target_user_ref:
         target = await resolve_user_ref(db, target_user_ref)
         if target.id == ticket.author_id:
@@ -1116,8 +1432,12 @@ async def assign_ticket(
     else:
         raise HTTPException(status_code=400, detail="请至少提供 module_id 或 handler_id")
 
+    # All validations passed — now apply mutations atomically!
+    now = utcnow()
     await _cancel_pending_transfers(db, ticket.id, now)
     prev_handler = ticket.handler_id
+    if module_id is not None:
+        ticket.module_id = mod.id if mod else None
     ticket.handler_id = target.id
     ticket.status = "pending_accept"
     ticket.receiver_role = role
@@ -1150,6 +1470,29 @@ async def assign_ticket(
         title=f"工单 {ticket.id} 已分派给你",
         body=detail,
     )
+    return ticket
+
+
+async def assign_ticket(
+    db: AsyncSession,
+    ticket_id: str,
+    *,
+    actor: User,
+    module_id: str | None = None,
+    target_user_ref: str | None = None,
+    note: str = "",
+    expected_version: int | None = None,
+) -> dict:
+    ticket = await _assign_ticket_impl(
+        db,
+        ticket_id,
+        actor=actor,
+        module_id=module_id,
+        target_user_ref=target_user_ref,
+        note=note,
+        expected_version=expected_version,
+        require_pending_accept=False,
+    )
     await db.commit()
     return await serialize_ticket(db, ticket, viewer=actor)
 
@@ -1159,25 +1502,38 @@ async def batch_assign_tickets(
     *,
     admin: User,
     ticket_ids: list[str],
+    items: list[dict] | None = None,
     module_id: str | None = None,
     target_user_ref: str | None = None,
     note: str = "",
 ) -> dict:
+    """Batch assign using per-item savepoints so skipped tickets are 100% untouched (review #05)."""
     updated: list[dict] = []
     skipped: list[dict] = []
-    for tid in ticket_ids:
+
+    work_items: list[tuple[str, int | None]] = (
+        [(it["ticket_id"], it.get("expected_version")) for it in items]
+        if items
+        else [(tid, None) for tid in ticket_ids]
+    )
+
+    for tid, exp_ver in work_items:
         try:
-            res = await assign_ticket(
-                db,
-                tid,
-                actor=admin,
-                module_id=module_id,
-                target_user_ref=target_user_ref,
-                note=note or "管理员批量手工分派",
-            )
-            updated.append({"id": tid, "handler_id": res["handler_id"], "module_id": res["module_id"]})
+            async with db.begin_nested():
+                t = await _assign_ticket_impl(
+                    db,
+                    tid,
+                    actor=admin,
+                    module_id=module_id,
+                    target_user_ref=target_user_ref,
+                    note=note or "管理员批量手工分派",
+                    expected_version=exp_ver,
+                    require_pending_accept=True,
+                )
+            updated.append({"id": t.id, "handler_id": t.handler_id, "module_id": t.module_id, "version": t.version})
         except HTTPException as exc:
             skipped.append({"id": tid, "reason": exc.detail})
+    await db.commit()
     return {"updated": updated, "skipped": skipped}
 
 
@@ -1256,7 +1612,7 @@ async def add_helper(
     actor: User,
     helper_ref: str,
 ) -> dict:
-    ticket = await db.get(Ticket, ticket_id)
+    ticket = await _get_ticket_for_update(db, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="工单不存在")
     if ticket.status == "resolved":
@@ -1392,7 +1748,7 @@ async def act_on_transfer(
     ticket_id: str,
     transfer_id: str,
     *,
-    action: str,  # accept | reject | cancel
+    action: str,
     actor: User,
     expected_version: int | None = None,
 ) -> dict:
@@ -1405,10 +1761,7 @@ async def act_on_transfer(
     if trf is None or trf.ticket_id != ticket.id:
         raise HTTPException(status_code=404, detail="交接请求不存在")
     if trf.status != "pending":
-        raise HTTPException(
-            status_code=409,
-            detail=f"该交接请求已失效（状态：{trf.status}），无法执行 {action}",
-        )
+        raise HTTPException(status_code=409, detail=f"该交接请求已失效（状态：{trf.status}），无法执行 {action}")
 
     now = utcnow()
     if action == "accept":

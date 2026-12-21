@@ -6,13 +6,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.security import get_current_user
 from app.models import PointLedger, User
 
 router = APIRouter(prefix="/api/ranking", tags=["points"])
 
 
 @router.get("")
-async def get_ranking(db: AsyncSession = Depends(get_db)) -> dict:
+async def get_ranking(
+    _user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
     users = (
         await db.execute(select(User).where(User.is_user_only.is_(False)))
     ).scalars().all()
@@ -53,7 +57,11 @@ async def get_ranking(db: AsyncSession = Depends(get_db)) -> dict:
 
 
 @router.get("/{user_ref}/ledger")
-async def get_user_ledger(user_ref: str, db: AsyncSession = Depends(get_db)) -> dict:
+async def get_user_ledger(
+    user_ref: str,
+    _user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
     user = (
         await db.execute(select(User).where((User.id == user_ref) | (User.name == user_ref)))
     ).scalar_one_or_none()

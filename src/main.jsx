@@ -380,6 +380,7 @@ function App() {
   const [s, setS] = useState(() => emptyShellState(initialPref))
   const [loading, setLoading] = useState(true)
   const [apiError, setApiError] = useState('')
+  const [authRequired, setAuthRequired] = useState(false)
   const [backendOnline, setBackendOnline] = useState(true)
   const [view, setView] = useState({ page: initialPref.actor === visitor ? 'home' : 'work' })
   const [dialog, setDialog] = useState(null)
@@ -411,24 +412,65 @@ function App() {
     const targetActor = actorOverride || actorRef.current
     try {
       const snap = await api.fetchSnapshot(targetActor)
-      setS((prev) => ({
-        ...prev,
-        ...snap,
-        actor: targetActor,
-        developer:
-          targetActor !== visitor && !isAdmin(targetActor) ? targetActor : prev.developer,
-      }))
+      setS((prev) => {
+        // Preserve already-fetched ticket details (messages/logs) when summary list refreshes
+        const prevById = new Map((prev.tickets || []).map((t) => [t.id, t]))
+        const mergedTickets = (snap.tickets || []).map((t) => {
+          const old = prevById.get(t.id)
+          if (old && old.messages?.length && !t.messages?.length && old.version === t.version) {
+            return { ...t, messages: old.messages, log: old.log, aiGenerations: old.aiGenerations }
+          }
+          return t
+        })
+        return {
+          ...prev,
+          ...snap,
+          tickets: mergedTickets,
+          actor: targetActor,
+          developer:
+            targetActor !== visitor && !isAdmin(targetActor) ? targetActor : prev.developer,
+        }
+      })
+      setAuthRequired(false)
       setBackendOnline(true)
       setApiError('')
       return snap
     } catch (err) {
-      setBackendOnline(false)
-      setApiError(err?.detail || err?.message || '无法连接后端 API（http://127.0.0.1:8000）')
+      if (err?.status === 401) {
+        setAuthRequired(true)
+        setApiError(err?.detail || '请先登录受信任账号')
+      } else {
+        setBackendOnline(false)
+        setApiError(err?.detail || err?.message || '无法连接后端 API（http://127.0.0.1:8000）')
+      }
       return null
     } finally {
       setLoading(false)
     }
   }, [])
+
+  const loadTicketDetail = useCallback(async (ticketId, actorOverride) => {
+    if (!ticketId) return null
+    const targetActor = actorOverride || actorRef.current
+    try {
+      const full = await api.getTicket(targetActor, ticketId)
+      setS((prev) => {
+        const exists = (prev.tickets || []).some((t) => t.id === full.id)
+        return {
+          ...prev,
+          tickets: exists
+            ? prev.tickets.map((t) => (t.id === full.id ? full : t))
+            : [full, ...(prev.tickets || [])],
+        }
+      })
+      return full
+    } catch (err) {
+      if (err?.status === 403 || err?.status === 404) {
+        toast(err.detail || '无法查看该会话')
+      }
+      return null
+    }
+  }, [toast])
 
   const runAction = useCallback(
     async (fn, successMsg) => {
@@ -471,25 +513,35 @@ function App() {
       go('chat', undefined, opts)
       return
     }
-    const title = trimmed || '请帮我看一下截图中的问题'
+    const fullContent = trimmed || '请帮我看一下截图中的问题'
+    const firstLine = fullContent.split('\n')[0].trim() || fullContent
+    // Review #09: concise title (<=120 chars), preserve complete content
+    const shortTitle = firstLine.length > 120 ? firstLine.slice(0, 119) + '…' : firstLine
     const reqKey = 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
     const attachmentIds = images.map((img) => img.id).filter((x) => x && String(x).startsWith('att_'))
     return runAction(async () => {
       const ticket = await api.createTicket(
         s.actor,
         {
-          title,
-          content: title,
+          title: shortTitle,
+          content: fullContent,
           module_id: opts.moduleId || null,
           attachment_ids: attachmentIds,
           ask_ai: !opts.manual,
         },
         reqKey,
       )
+      setS((prev) => ({
+        ...prev,
+        tickets: [ticket, ...(prev.tickets || []).filter((t) => t.id !== ticket.id)],
+      }))
       await refresh(s.actor)
       go('chat', ticket.id)
       return ticket
     }, (ticket) => {
+      if (ticket?.status === 'AI 已答复') {
+        return `AI 已答复 ${ticket.id}（如未解决可点「转人工处理」）`
+      }
       if (ticket?.routingSource === 'fallback_manual') {
         return `AI 当前不可用，${ticket.id} 已进入待管理员手工分派队列`
       }
@@ -502,7 +554,10 @@ function App() {
   }, [refresh])
 
   useEffect(() => {
-    const tick = setInterval(() => refresh(), 15000)
+    // Review #10: pause polling when tab is hidden in background
+    const tick = setInterval(() => {
+      if (!document.hidden) refresh()
+    }, 15000)
     const onFocus = () => refresh()
     window.addEventListener('focus', onFocus)
     return () => {
@@ -525,17 +580,33 @@ function App() {
     ask,
     toast,
     refresh,
+    loadTicketDetail,
     runAction,
     backendOnline,
     apiError,
     drafts: drafts.current,
   }
 
-  if (loading && !s.modules.length) {
+  if (loading && !s.modules.length && !authRequired) {
     return (
       <div className="wrap" style={{ padding: '80px 24px', textAlign: 'center', color: 'var(--muted)' }}>
         <LoaderCircle size={28} style={{ animation: 'spin 1s linear infinite' }} />
         <p style={{ marginTop: 12 }}>正在连接 TeamChat Python 后端…</p>
+      </div>
+    )
+  }
+
+  if (authRequired) {
+    return (
+      <div className="wrap" style={{ padding: '96px 24px', textAlign: 'center' }}>
+        <div className="surface" style={{ maxWidth: 460, margin: '0 auto', padding: '32px 28px' }}>
+          <Brand size={40} />
+          <h2 style={{ marginTop: 16 }}>需要登录访问 TeamChat</h2>
+          <p className="muted" style={{ marginTop: 10 }}>{apiError}</p>
+          <button className="btn" style={{ marginTop: 20 }} onClick={() => refresh()}>
+            重新检测登录态
+          </button>
+        </div>
       </div>
     )
   }

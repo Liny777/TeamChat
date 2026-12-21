@@ -23,10 +23,16 @@ class CreateDocRequest(BaseModel):
 
 
 class UpdateDocRequest(BaseModel):
+    module_id: str | None = None
     title: str | None = None
     wiki_url: str | None = None
     body: str | None = None
     tags: list[str] | None = None
+
+
+class PublishDocRequest(BaseModel):
+    module_id: str | None = None
+    expected_version: int | None = None
 
 
 @router.get("/history")
@@ -37,10 +43,10 @@ async def get_history(
     viewer: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    # Only staff/admin can list unpublished drafts
     allow_drafts = include_drafts and not viewer.is_user_only
     return await service.list_history(
         db,
+        viewer=viewer,
         module_id=module_id,
         doc_type=doc_type,
         include_drafts=allow_drafts,
@@ -76,6 +82,7 @@ async def update_doc(
         db,
         doc_id,
         actor=user,
+        module_id=payload.module_id,
         title=payload.title,
         wiki_url=payload.wiki_url,
         body=payload.body,
@@ -86,7 +93,14 @@ async def update_doc(
 @router.post("/docs/{doc_id}/publish")
 async def publish_doc(
     doc_id: str,
+    payload: PublishDocRequest | None = None,
     user: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    return await service.publish_doc(db, doc_id, publisher=user)
+    return await service.publish_doc(
+        db,
+        doc_id,
+        publisher=user,
+        module_id=payload.module_id if payload else None,
+        expected_version=payload.expected_version if payload else None,
+    )

@@ -29,7 +29,7 @@ const examples = [
 ]
 
 export function Chat({ id, moduleId }) {
-  const { s, ask, go, show, toast, actAs, drafts, refresh, runAction } = useApp()
+  const { s, ask, go, show, actAs, drafts, refresh, loadTicketDetail, runAction } = useApp()
   const mine = s.tickets.filter((q) => q.author === s.actor)
   const q = mine.find((ticket) => ticket.id === id)
   const draftKey = s.actor + ':' + (id || 'new')
@@ -38,14 +38,19 @@ export function Chat({ id, moduleId }) {
   const [images, setImages] = useState(saved?.images || [])
   const [busy, setBusy] = useState(false)
   const [route, choose] = useState(moduleId ?? saved?.route ?? '')
-  const [sandbox, code] = useState(saved?.sandbox ?? true)
+  const [sandbox] = useState(false)
   const [manual, mode] = useState(saved?.manual ?? false)
   const [history, toggle] = useState(false)
   const scrollArea = useRef(null)
   const field = useRef(null)
-  const human = !!q?.handler
+  const human = Boolean(q?.handler)
+  const aiAnswered = q?.status === 'AI 已答复'
   const done = q?.status === '已解决'
   const confirm = q?.status === '待确认'
+
+  useEffect(() => {
+    if (id) loadTicketDetail(id)
+  }, [id, loadTicketDetail])
 
   useEffect(() => {
     if (!done && (text || images.length)) drafts.set(draftKey, { text, images, route, sandbox, manual })
@@ -73,16 +78,39 @@ export function Chat({ id, moduleId }) {
     try {
       if (q) {
         await runAction(async () => {
-          await api.postMessage(s.actor, q.id, {
+          const updated = await api.postMessage(s.actor, q.id, {
             content: txt,
             is_human_answer: false,
             attachment_ids: attachmentIds,
           })
+          await loadTicketDetail(updated.id)
           await refresh(s.actor)
-        }, '补充说明已发送')
+        }, confirm ? '已反馈未解决并通知处理人继续排查' : '补充说明已发送')
       } else {
         await ask(txt, { manual, moduleId: route, sandbox, images })
       }
+      setImages([])
+      input('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handoff() {
+    if (!q || busy) return
+    setBusy(true)
+    const attachmentIds = images.map((img) => img.id).filter((x) => x && String(x).startsWith('att_'))
+    try {
+      await runAction(async () => {
+        const updated = await api.handoffTicket(s.actor, q.id, {
+          note: text.trim(),
+          attachment_ids: attachmentIds,
+          expected_version: q.version,
+        })
+        await loadTicketDetail(updated.id)
+        await refresh(s.actor)
+        return updated
+      }, (updated) => `已转给 ${updated?.handler || '人工同事'} 处理，原对话和截图已保留`)
       setImages([])
       input('')
     } finally {
@@ -96,8 +124,9 @@ export function Chat({ id, moduleId }) {
     try {
       await runAction(async () => {
         await api.resolveTicket(s.actor, q.id, q.version)
+        await loadTicketDetail(q.id)
         await refresh(s.actor)
-      }, '已确认解决，后端已自动生成脱敏问答草稿（不含原图）')
+      }, aiAnswered ? '感谢反馈，已标记为解决' : '已确认解决，已生成问答草稿（不含原图，请人工核查文字敏感信息）')
     } finally {
       setBusy(false)
     }
@@ -106,14 +135,17 @@ export function Chat({ id, moduleId }) {
   async function ongoing() {
     if (!q || busy) return
     setBusy(true)
+    const attachmentIds = images.map((img) => img.id).filter((x) => x && String(x).startsWith('att_'))
     try {
       await runAction(async () => {
         await api.reopenTicket(
           s.actor,
           q.id,
-          text.trim() || '问题还没有解决，请帮我继续排查。',
+          text.trim() || (attachmentIds.length ? '问题还没有解决，请查看补充截图。' : '问题还没有解决，请帮我继续排查。'),
           q.version,
+          attachmentIds,
         )
+        await loadTicketDetail(q.id)
         await refresh(s.actor)
       }, '已反馈仍未解决，工单已退回处理中')
       setImages([])
@@ -249,13 +281,19 @@ export function Chat({ id, moduleId }) {
                 </div>
                 <div className="spread assignment-line">
                   <div className="row">
-                    处理人 <Person name={q.handler} size={22} />
-                    　值班跟进 {q.duty}
-                    {q.nextStation && q.status === '待接单' && (
-                      <span className="muted"> · 下一站：{q.nextStation}</span>
+                    {human ? (
+                      <>
+                        处理人 <Person name={q.handler} size={22} />
+                        　值班跟进 {q.duty}
+                        {q.nextStation && q.status === '待接单' && (
+                          <span className="muted"> · 下一站：{q.nextStation}</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="muted">AI 已命中已发布知识，暂未派发人工；如未解决可点「转人工处理」</span>
                     )}
                   </div>
-                  {!done && !confirm && (
+                  {human && !done && !confirm && (
                     <SwitchTo name={q.handler} page="work" id={q.id}>
                       模拟 {q.handler} 处理
                     </SwitchTo>
@@ -264,7 +302,7 @@ export function Chat({ id, moduleId }) {
                 {!done && <p className="dispatch-summary">{flowStatus(q, current)}</p>}
                 {done && draft && !draft.published && (
                   <div className="spread assignment-line">
-                    <span>人工问答已生成脱敏草稿（不含原图），审核发布后供 AI 使用。</span>
+                    <span>人工问答已生成草稿（不含原图，发布前请人工检查文字敏感信息）。</span>
                     {canReadDraft(s, draft) ? (
                       <button className="btn text" onClick={() => show('editDoc', { id: draft.id })}>
                         审核问答
@@ -288,15 +326,15 @@ export function Chat({ id, moduleId }) {
                   </button>
                 )}
               </div>
-              {!done && confirm && (
+              {!done && (aiAnswered || confirm) && (
                 <div className="row response-actions">
                   <button className="btn secondary" disabled={busy} onClick={confirmSolved}>
                     <CircleCheck size={16} />
                     确认解决
                   </button>
-                  <button className="btn secondary" disabled={busy} onClick={ongoing}>
+                  <button className="btn secondary" disabled={busy} onClick={aiAnswered ? handoff : ongoing}>
                     <Headphones size={16} />
-                    仍未解决
+                    {aiAnswered ? '转人工处理' : '仍未解决'}
                   </button>
                 </div>
               )}
@@ -361,15 +399,16 @@ export function Chat({ id, moduleId }) {
                 {!q && !manual && (
                   <button
                     className="row code-toggle"
-                    aria-pressed={sandbox}
-                    onClick={() => code(!sandbox)}
-                    title="沙箱 RPC 占位（Phase 3 接入）"
+                    disabled
+                    aria-pressed={false}
+                    style={{ opacity: 0.55, cursor: 'not-allowed' }}
+                    title="代码沙箱将在 Phase 3 接入，当前未启用"
                   >
                     <SquareTerminal size={16} />
-                    代码沙箱{sandbox ? '已开' : '已关'}
+                    代码沙箱（待接入）
                   </button>
                 )}
-                {q && <span className="muted">消息将发送给 {q.handler}</span>}
+                {q && human && <span className="muted">消息将发送给 {q.handler}</span>}
                 <AttachmentButton images={images} onChange={setImages} onBusy={setBusy} />
                 <button
                   className="btn send"

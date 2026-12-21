@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlarmClock,
   ArrowLeft,
@@ -102,13 +102,15 @@ export function Work({ id }) {
   }
 
   async function runBatchAssign() {
-    const ids = selectedIds.filter((tid) => triageTickets.some((t) => t.id === tid))
-    if (!ids.length || !batchModule || busy) return
+    const items = triageTickets
+      .filter((t) => selectedIds.includes(t.id))
+      .map((t) => ({ ticket_id: t.id, expected_version: t.version }))
+    if (!items.length || !batchModule || busy) return
     setBusy(true)
     try {
       await runAction(async () => {
         const res = await api.batchAssignTickets(s.actor, {
-          ticket_ids: ids,
+          items,
           module_id: batchModule,
           note: '管理员工作台批量手工分派',
         })
@@ -381,13 +383,17 @@ export function Work({ id }) {
 }
 
 function Detail({ q }) {
-  const { s, go, show, actAs, refresh, runAction } = useApp()
+  const { s, go, show, actAs, refresh, loadTicketDetail, runAction } = useApp()
   const [mode, setMode] = useState('answer')
   const [body, setBody] = useState('')
   const [images, setImages] = useState([])
   const [busy, setBusy] = useState(false)
   const [panel, setPanel] = useState('')
   const { actor } = s
+
+  useEffect(() => {
+    loadTicketDetail(q.id)
+  }, [q.id, loadTicketDetail])
   const m = getModule(s, q.moduleId)
   const mine = actor === q.handler
   const coordinator = canAdmin(s) || actor === leader || actor === q.duty
