@@ -47,7 +47,7 @@ def _as_utc(dt: datetime | None) -> datetime | None:
 
 async def _next_ticket_id(db: AsyncSession) -> str:
     if is_postgres(db):
-        val = (await db.execute(text("SELECT nextval('ticket_id_seq')"))).scalar_one()
+        val = (await db.execute(text("SELECT nextval('team_work_ticket_id_seq')"))).scalar_one()
         return f"Q{int(val)}"
     ids = (await db.execute(select(Ticket.id))).scalars().all()
     nums = [int(m.group(1)) for tid in ids if (m := re.fullmatch(r"Q(\d+)", tid))]
@@ -56,7 +56,7 @@ async def _next_ticket_id(db: AsyncSession) -> str:
 
 async def _next_doc_id(db: AsyncSession) -> str:
     if is_postgres(db):
-        val = (await db.execute(text("SELECT nextval('doc_id_seq')"))).scalar_one()
+        val = (await db.execute(text("SELECT nextval('team_work_doc_id_seq')"))).scalar_one()
         return f"D{int(val)}"
     ids = (await db.execute(select(KnowledgeDoc.id))).scalars().all()
     nums = [int(m.group(1)) for did in ids if (m := re.fullmatch(r"D(\d+)", did))]

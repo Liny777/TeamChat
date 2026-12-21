@@ -21,7 +21,7 @@ def utcnow() -> datetime:
 
 async def _next_doc_id(db: AsyncSession) -> str:
     if is_postgres(db):
-        val = (await db.execute(text("SELECT nextval('doc_id_seq')"))).scalar_one()
+        val = (await db.execute(text("SELECT nextval('team_work_doc_id_seq')"))).scalar_one()
         return f"D{int(val)}"
     ids = (await db.execute(select(KnowledgeDoc.id))).scalars().all()
     nums = [int(m.group(1)) for did in ids if (m := re.fullmatch(r"D(\d+)", did))]

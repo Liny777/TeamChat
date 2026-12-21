@@ -1,0 +1,119 @@
+# TeamChat 内网远程数据库部署编排（不包含本地 postgres/redis/minio 容器）
+# 用法：
+#   cd backend && cp .env.example .env  # 填入内网远程 PG/Redis/S3 地址
+#   docker compose -f docker-compose.intranet.yml up -d
+# 如需启用离线只读代码快照沙箱：
+#   docker compose -f docker-compose.intranet.yml --profile sandbox up -d
+
+services:
+  api:
+    image: ${API_IMAGE:-teamchat-backend:0.1.0}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python:3.12-slim}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    container_name: teamchat-api
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      TEAMCHAT_DATABASE_URL: ${TEAMCHAT_DATABASE_URL:?请在 .env 中配置内网远程数据库 TEAMCHAT_DATABASE_URL}
+      TEAMCHAT_REDIS_URL: ${TEAMCHAT_REDIS_URL:-}
+      TEAMCHAT_STORAGE_DIR: /data/uploads
+      TEAMCHAT_S3_ENDPOINT: ${TEAMCHAT_S3_ENDPOINT:-}
+      TEAMCHAT_S3_ACCESS_KEY: ${TEAMCHAT_S3_ACCESS_KEY:-}
+      TEAMCHAT_S3_SECRET_KEY: ${TEAMCHAT_S3_SECRET_KEY:-}
+      TEAMCHAT_S3_BUCKET: ${TEAMCHAT_S3_BUCKET:-teamchat-attachments}
+      TEAMCHAT_S3_KEY_PREFIX: ${TEAMCHAT_S3_KEY_PREFIX:-teamchat/}
+      TEAMCHAT_SANDBOX_UDS_PATH: /run/teamchat-sandbox/sandbox.sock
+      TEAMCHAT_ENV: ${TEAMCHAT_ENV:-production}
+      TEAMCHAT_ALLOW_DEMO_AUTH: ${TEAMCHAT_ALLOW_DEMO_AUTH:-false}
+      TEAMCHAT_TRUSTED_AUTH_HEADER: ${TEAMCHAT_TRUSTED_AUTH_HEADER:-}
+      TEAMCHAT_TRUSTED_AUTH_SECRET: ${TEAMCHAT_TRUSTED_AUTH_SECRET:-}
+      TEAMCHAT_AUTO_SEED: ${TEAMCHAT_AUTO_SEED:-false}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - uploads_data:/data/uploads
+      - sandbox_uds:/run/teamchat-sandbox:rw
+    # 若内网远程数据库通过内部域名访问且容器内 DNS 无法解析，可取消注释并填写映射：
+    # extra_hosts:
+    #   - "pg-intranet.internal:10.x.x.x"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    image: ${API_IMAGE:-teamchat-backend:0.1.0}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python:3.12-slim}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    container_name: teamchat-worker
+    command: python -m app.workers.runner
+    environment:
+      TEAMCHAT_DATABASE_URL: ${TEAMCHAT_DATABASE_URL:?请在 .env 中配置内网远程数据库 TEAMCHAT_DATABASE_URL}
+      TEAMCHAT_REDIS_URL: ${TEAMCHAT_REDIS_URL:-}
+      TEAMCHAT_STORAGE_DIR: /data/uploads
+      TEAMCHAT_S3_ENDPOINT: ${TEAMCHAT_S3_ENDPOINT:-}
+      TEAMCHAT_S3_ACCESS_KEY: ${TEAMCHAT_S3_ACCESS_KEY:-}
+      TEAMCHAT_S3_SECRET_KEY: ${TEAMCHAT_S3_SECRET_KEY:-}
+      TEAMCHAT_S3_BUCKET: ${TEAMCHAT_S3_BUCKET:-teamchat-attachments}
+      TEAMCHAT_S3_KEY_PREFIX: ${TEAMCHAT_S3_KEY_PREFIX:-teamchat/}
+      TEAMCHAT_ENV: ${TEAMCHAT_ENV:-production}
+    volumes:
+      - uploads_data:/data/uploads
+    # 若内网远程数据库通过内部域名访问且容器内 DNS 无法解析，可取消注释并填写映射：
+    # extra_hosts:
+    #   - "pg-intranet.internal:10.x.x.x"
+    restart: unless-stopped
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-teamchat-frontend:0.1.0}
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile.frontend
+      args:
+        NGINX_BASE_IMAGE: ${NGINX_BASE_IMAGE:-nginx:1.27-alpine}
+    container_name: teamchat-frontend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # 评审 #9：按需通过 --profile sandbox 启动；保留 --network none 与只读 :ro 代码快照。
+  sandbox_service:
+    profiles: ["sandbox"]
+    image: ${SANDBOX_IMAGE:-python:3.12-slim}
+    container_name: teamchat-sandbox
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["python3", "-c", "import time; print('sandbox placeholder listening on UDS'); time.sleep(10**9)"]
+    volumes:
+      - sandbox_uds:/run/teamchat-sandbox:rw
+      - ./code_snapshots:/repos:ro
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    restart: unless-stopped
+
+volumes:
+  uploads_data:
+  sandbox_uds:

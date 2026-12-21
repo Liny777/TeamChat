@@ -130,8 +130,8 @@ def ensure_postgres_extensions_and_sequences_sync(conn) -> None:  # type: ignore
     if conn.dialect.name != "postgresql":
         return
     conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    conn.execute(text("CREATE SEQUENCE IF NOT EXISTS ticket_id_seq START WITH 1027"))
-    conn.execute(text("CREATE SEQUENCE IF NOT EXISTS doc_id_seq START WITH 121"))
+    conn.execute(text("CREATE SEQUENCE IF NOT EXISTS team_work_ticket_id_seq START WITH 1027"))
+    conn.execute(text("CREATE SEQUENCE IF NOT EXISTS team_work_doc_id_seq START WITH 121"))
 
 
 async def sync_postgres_sequences(session: AsyncSession) -> None:
@@ -140,16 +140,16 @@ async def sync_postgres_sequences(session: AsyncSession) -> None:
         return
     await session.execute(
         text(
-            "SELECT setval('ticket_id_seq', "
+            "SELECT setval('team_work_ticket_id_seq', "
             "GREATEST(1026, COALESCE((SELECT MAX(CAST(SUBSTRING(id FROM 2) AS INTEGER)) "
-            "FROM tickets WHERE id ~ '^Q[0-9]+$'), 1026)))"
+            "FROM team_work_tickets WHERE id ~ '^Q[0-9]+$'), 1026)))"
         )
     )
     await session.execute(
         text(
-            "SELECT setval('doc_id_seq', "
+            "SELECT setval('team_work_doc_id_seq', "
             "GREATEST(120, COALESCE((SELECT MAX(CAST(SUBSTRING(id FROM 2) AS INTEGER)) "
-            "FROM knowledge_docs WHERE id ~ '^D[0-9]+$'), 120)))"
+            "FROM team_work_knowledge_docs WHERE id ~ '^D[0-9]+$'), 120)))"
         )
     )
     await session.commit()

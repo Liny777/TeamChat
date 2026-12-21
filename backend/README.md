@@ -2,7 +2,9 @@
 
 基于 [技术架构设计.html](../docs/技术架构设计.html)（v2 评审闭环版）与 [技术架构评审.md](../docs/技术架构评审.md) 落地的模块化单体后端实现。
 
-> **重要**：应用运行时已**彻底移除**自动建表 / 删表 / 建扩展（DDL）逻辑。部署前请先执行 [sql/schema_postgresql.sql](sql/schema_postgresql.sql) 手工建表（或使用 Alembic 迁移）。
+> **重要**：应用运行时已**彻底移除**自动建表 / 删表 / 建扩展（DDL）逻辑，且全部 15 张表、2 个序列与 Alembic 版本表均统一带 `team_work_` 前缀。部署前请先执行 [sql/schema_postgresql.sql](sql/schema_postgresql.sql) 手工建表（或使用 Alembic 迁移）。
+>
+> 完整离线跨架构打包与内网远程库部署步骤请参阅 [docs/内网镜像打包与部署清单.md](../docs/内网镜像打包与部署清单.md)。
 
 ## 内网 Docker 部署指南（推荐）
 
@@ -58,21 +60,31 @@ TEAMCHAT_DATABASE_URL="postgresql+asyncpg://..." .venv/bin/python -m app.seed
 
 > `sql/schema_postgresql.sql` 文件末尾附有**最小权限应用账号授权模板**（仅授予 `SELECT/INSERT/UPDATE/DELETE` 与序列 `USAGE/SELECT`，完全不需要 DDL 权限）。
 
-### 4. 启动 Docker Compose 全栈服务
+### 4. 启动 Docker Compose 服务
+
+**场景 A：内网外接远程 PostgreSQL（推荐）**
+
+```bash
+cd backend
+docker compose -f docker-compose.intranet.yml up -d
+# 如需同时启用只读代码快照沙箱：
+# docker compose -f docker-compose.intranet.yml --profile sandbox up -d
+```
+
+服务清单（不启动本地 Postgres/Redis/MinIO，直连 `.env` 中的远程地址）：
+- `frontend`（`teamchat-frontend:0.1.0`，Nginx `:${FRONTEND_PORT:-8080}`）：内置 `dist/` 静态前端并反向代理 `/api/` → `api:8000`
+- `api`（`teamchat-backend:0.1.0`，FastAPI `:${API_PORT:-8000}`）
+- `worker`（`teamchat-backend:0.1.0`，后台超时升级、Outbox 投递、过期孤立截图回收）
+- `sandbox_service`（可选 `profiles: ["sandbox"]`，`network_mode: none` + 只读 `:ro` 代码快照）
+
+**场景 B：本地全栈开发（含 Postgres + Redis + MinIO 容器）**
 
 ```bash
 cd backend
 docker compose up -d
 ```
 
-服务清单：
-- `frontend`（Nginx `:${FRONTEND_PORT:-8080}`）：托管 `../dist` 静态前端并反向代理 `/api/` → `api:8000`
-- `api`（FastAPI `:${API_PORT:-8000}`）
-- `worker`（后台超时升级、Outbox 投递、过期孤立截图回收）
-- `postgres`（`pgvector/pgvector:pg16`）、`redis`（`redis:7-alpine`）、`minio`（`pgsty/minio:latest`）
-- `sandbox_service`（`network_mode: none` + 只读 `:ro` 代码快照 + 共享 Unix Domain Socket 目录，落实评审 #9）
-
-> 若外接内网已有的 PostgreSQL / Redis / MinIO，只需在 `.env` 中修改 `TEAMCHAT_DATABASE_URL`、`TEAMCHAT_REDIS_URL`、`TEAMCHAT_S3_ENDPOINT` 等变量，然后执行 `docker compose up -d api worker frontend` 即可。
+> 本地开发全栈编排包含 `postgres`（`pgvector/pgvector:pg16`）、`redis`（`redis:7-alpine`）、`minio`（`pgsty/minio:latest`）及挂载 `../dist` 的 `nginx:1.27-alpine` 前端容器。
 
 ---
 
